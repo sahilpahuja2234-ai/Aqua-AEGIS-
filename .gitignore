@@ -1,0 +1,10 @@
+# secrets
+.env
+secrets.h
+# data is never committed
+data/
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
