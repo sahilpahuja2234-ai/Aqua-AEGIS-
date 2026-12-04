@@ -1,0 +1,162 @@
+-- Aqua Aegis schema. Needs PostgreSQL 15+ (UNIQUE NULLS NOT DISTINCT).
+-- Run once on an empty database:
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
+-- One transaction: either every object is created or none is.
+
+BEGIN;
+
+-- ===== Lab / CPCB data: label "Measured (lab)" =====
+
+CREATE TABLE station (
+    station_id TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    state      TEXT,
+    district   TEXT,
+    basin      TEXT,
+    lat        DOUBLE PRECISION CHECK (lat BETWEEN -90 AND 90),    -- EPSG:4326
+    lon        DOUBLE PRECISION CHECK (lon BETWEEN -180 AND 180)
+);
+
+CREATE TABLE sample (
+    sample_id      BIGSERIAL PRIMARY KEY,
+    station_id     TEXT NOT NULL REFERENCES station(station_id),
+    sample_date    DATE,               -- NULL for annual min/max rows
+    year           SMALLINT NOT NULL,
+    stat           TEXT NOT NULL CHECK (stat IN ('min', 'max', 'inst')),
+    temp_c         DOUBLE PRECISION,
+    ph             DOUBLE PRECISION,
+    ec_us_cm       DOUBLE PRECISION,   -- TODO: confirm unit and 25 C reference (open item 8)
+    do_mg_l        DOUBLE PRECISION,
+    bod_mg_l       DOUBLE PRECISION,
+    nitrate_mg_l   DOUBLE PRECISION,   -- TODO: confirm NO3 vs NO3-N from source metadata
+    fecal_coliform DOUBLE PRECISION,   -- TODO: confirm unit from source metadata
+    tds_mg_l       DOUBLE PRECISION,
+    turbidity_ntu  DOUBLE PRECISION,
+    source         TEXT NOT NULL,
+    CHECK (sample_date IS NULL OR year = EXTRACT(YEAR FROM sample_date)),
+    -- NULL dates count as equal, so reloading annual rows cannot duplicate them.
+    -- TODO: verify against the NWDP file that (station, date) is really unique.
+    UNIQUE NULLS NOT DISTINCT (station_id, sample_date, year, stat, source)
+);
+
+-- ===== Derived =====
+
+CREATE TABLE wqi_result (
+    sample_id      BIGINT NOT NULL REFERENCES sample(sample_id) ON DELETE CASCADE,
+    wqi            DOUBLE PRECISION NOT NULL CHECK (wqi >= 0),
+    band           TEXT NOT NULL,      -- no CHECK: band cut-offs are still an open item
+    params_used    TEXT[] NOT NULL,
+    method_version TEXT NOT NULL,
+    PRIMARY KEY (sample_id, method_version)  -- old results survive a method change
+);
+
+-- STUB, owner Member 3 (GIS): send column names, types and units.
+CREATE TABLE station_context (
+    station_id TEXT PRIMARY KEY REFERENCES station(station_id) ON DELETE CASCADE
+);
+
+-- ===== Models (written by Member 2, ML) =====
+
+CREATE TABLE model_run (
+    run_id       BIGSERIAL PRIMARY KEY,
+    experiment   TEXT NOT NULL,
+    feature_set  TEXT NOT NULL,
+    split_scheme TEXT NOT NULL,
+    metrics_json JSONB NOT NULL,
+    model_path   TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE station_prediction (      -- "Predicted"
+    sample_id  BIGINT NOT NULL REFERENCES sample(sample_id) ON DELETE CASCADE,
+    run_id     BIGINT NOT NULL REFERENCES model_run(run_id),
+    pred_class TEXT NOT NULL,
+    pred_proba DOUBLE PRECISION CHECK (pred_proba BETWEEN 0 AND 1),
+    shap_json  JSONB,                  -- "Association"
+    PRIMARY KEY (sample_id, run_id)
+);
+
+-- ===== Sensor node: report section 7.2, copied as written =====
+
+CREATE TABLE device (
+    device_id         TEXT PRIMARY KEY,
+    name              TEXT,
+    location_desc     TEXT,
+    water_source_type TEXT,            -- lab_rig | tank | pond | stream
+    lat               DOUBLE PRECISION,
+    lon               DOUBLE PRECISION,
+    station_id        TEXT REFERENCES station(station_id),  -- nearest CPCB station, optional
+    installed_at      TIMESTAMPTZ
+);
+
+CREATE TABLE device_calibration (
+    cal_id         BIGSERIAL PRIMARY KEY,
+    device_id      TEXT NOT NULL REFERENCES device(device_id),
+    parameter      TEXT NOT NULL,      -- ph | ec | turbidity | temp
+    points_json    JSONB NOT NULL,     -- [{"ref": 4.01, "volts": ..., "temp_c": ...}, ...]
+    coeffs_json    JSONB NOT NULL,     -- e.g. {"v7": ..., "s25": ...}
+    performed_at   TIMESTAMPTZ NOT NULL,
+    performed_by   TEXT,
+    validation_mae DOUBLE PRECISION,   -- error on an independent check point
+    valid_until    TIMESTAMPTZ
+);
+
+CREATE TABLE sensor_reading (          -- "Measured (sensor)"
+    reading_id    BIGSERIAL PRIMARY KEY,
+    device_id     TEXT NOT NULL REFERENCES device(device_id),
+    ts_device     TIMESTAMPTZ NOT NULL,
+    ts_server     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    temp_c        REAL,
+    ph            REAL,
+    ec_us_cm_25c  REAL,
+    turbidity_ntu REAL,
+    v_ph          REAL,                -- raw volts, kept so values can be recomputed
+    v_tds         REAL,
+    v_turb        REAL,                -- at the ADC pin, i.e. after the divider
+    rssi          SMALLINT,
+    uptime_s      INTEGER,
+    fw_version    TEXT,
+    quality_flags TEXT[] NOT NULL DEFAULT '{}',
+    UNIQUE (device_id, ts_device)      -- makes retried POSTs harmless
+);
+CREATE INDEX ON sensor_reading (device_id, ts_device DESC);
+
+CREATE TABLE sensor_event (
+    event_id  BIGSERIAL PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES device(device_id),
+    ts_start  TIMESTAMPTZ NOT NULL,
+    ts_end    TIMESTAMPTZ,
+    kind      TEXT NOT NULL,           -- spike | step | drift | flatline | offline | range
+    parameter TEXT,
+    score     DOUBLE PRECISION,
+    method    TEXT NOT NULL,           -- rule | mad_zscore | isolation_forest
+    details   JSONB
+);
+
+CREATE TABLE test_event_log (          -- deliberate test events: ground truth for E7
+    test_id   BIGSERIAL PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES device(device_id),
+    ts_start  TIMESTAMPTZ NOT NULL,
+    ts_end    TIMESTAMPTZ NOT NULL,
+    kind      TEXT NOT NULL,           -- salt | acid | base | mud | warm_water | handling
+    note      TEXT
+);
+
+CREATE TABLE live_prediction (         -- "Predicted"
+    reading_id BIGINT PRIMARY KEY REFERENCES sensor_reading(reading_id),
+    run_id     BIGINT NOT NULL REFERENCES model_run(run_id),
+    pred_class TEXT,
+    pred_proba DOUBLE PRECISION,
+    ood_flag   BOOLEAN NOT NULL DEFAULT FALSE,  -- input outside the training range
+    shap_json  JSONB
+);
+
+-- STUB, owner Member 3 (GIS): same feature columns as station_context.
+CREATE TABLE device_spatial_features (
+    device_id TEXT PRIMARY KEY REFERENCES device(device_id) ON DELETE CASCADE
+);
+
+-- Ingestion needs the device to exist. Name, location etc. stay empty until known.
+INSERT INTO device (device_id) VALUES ('node-01');
+
+COMMIT;

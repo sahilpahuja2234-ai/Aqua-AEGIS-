@@ -1,2 +1,33 @@
-# Aqua-AEGIS-
-a water quality assessment toll made for minor project at 5th semester btech CSIT 
+# Aqua Aegis
+
+Water-quality assessment platform plus one ESP32 sensor node (5th semester B.Tech CSIT minor project).
+
+The node does not measure BOD, DO, coliform, nitrate, metals or microplastics.
+Its live output is a screening flag, never a WQI, potability or compliance result.
+
+## Layout
+
+| Path | Contents | Owner |
+|---|---|---|
+| `db/`, `etl/`, `ingest/`, `sim/`, `tests/` | schema, loading, ingestion, simulator, tests | Member 1: data/DB |
+| `ml/`, `workers/inference.py` | models and live prediction | Member 2: ML |
+| `gis/` | spatial context and hotspots | Member 3: GIS |
+| `dashboard/`, `firmware/` | Streamlit app and ESP32 sketch | Member 4: hardware/dashboard |
+| `aqua/` | shared code | see each file |
+| `workers/monitor.py` | flags and anomaly detection | to be confirmed |
+
+Only the database schema and its tests are implemented so far; other modules are placeholders.
+
+## Database setup
+
+Needs Python 3.11 and PostgreSQL 15 or newer.
+
+```bash
+pip install -r requirements.txt
+createdb aqua
+export DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/aqua
+python -m pytest tests/test_schema.py -v
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
+```
+
+`data/`, `.env` and `secrets.h` are never committed.
