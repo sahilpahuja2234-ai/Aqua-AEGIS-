@@ -13,7 +13,7 @@ import pytest
 SQL = (Path(__file__).parents[1] / "db" / "schema.sql").read_text(encoding="utf-8")
 TABLES = {
     "station", "sample", "wqi_result", "station_context", "model_run",
-    "station_prediction", "device", "device_calibration", "sensor_reading",
+    "station_prediction", "sample_context", "device", "device_calibration", "sensor_reading",
     "sensor_event", "test_event_log", "live_prediction", "device_spatial_features",
 }
 
