@@ -1,5 +1,8 @@
-# Data/DB part only for now; other members add theirs.
+# Data/DB part (etl/, loader tests). Other members add theirs.
 psycopg[binary]>=3.1
-pandas>=2
+pandas>=2          # also used by aqua/wqi.py and ml/wqi_pipeline.py (Member 2)
 pdfplumber>=0.11   # reads the NWMP-2024 PDFs
 pytest>=8
+
+# Member 2 (ML), WQI step: aqua/wqi.py, ml/wqi_pipeline.py and tests/test_wqi*.py need only the
+# packages above. Add scikit-learn, shap and joblib here when the E0-E4 model code is committed.
