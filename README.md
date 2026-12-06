@@ -16,7 +16,7 @@ Its live output is a screening flag, never a WQI, potability or compliance resul
 | `aqua/` | shared code | see each file |
 | `workers/monitor.py` | flags and anomaly detection | to be confirmed |
 
-Only the database schema and its tests are implemented so far; other modules are placeholders.
+The database schema, the loader and their tests are implemented; other modules are placeholders.
 
 ## Database setup
 
@@ -29,5 +29,25 @@ export DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/aqua
 python -m pytest tests/test_schema.py -v
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
 ```
+
+## Loading the data
+
+Put the raw files in `data/raw/`. Check first (no database is written), then load:
+
+```bash
+ARGS=(--stations "data/raw/updated station master.csv"
+      --events data/raw/water_quality_events.csv
+      --rain data/raw/water_quality_events_with_rainfall.csv
+      --nwmp-physico data/raw/nwmp-physicochemical.pdf
+      --nwmp-bacterio data/raw/nwmp-bacteriological.pdf)
+python -m etl.load "${ARGS[@]}" --dry-run
+python -m etl.load "${ARGS[@]}"
+python -m pytest tests -v
+```
+
+Add `--nwmp-nitrogen data/raw/nwmp-nitrogenindicator.pdf` for the nitrogen PDF (not yet
+tried on the real file). The report is written to `data/load_report/`. A database created
+before `sample_context` existed first needs `psql "$DATABASE_URL" -f db/add_sample_context.sql`.
+File descriptions, limits and open questions: `docs/data_cards.md`.
 
 `data/`, `.env` and `secrets.h` are never committed.

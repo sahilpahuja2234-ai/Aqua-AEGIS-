@@ -1,3 +1,5 @@
 # Data/DB part only for now; other members add theirs.
 psycopg[binary]>=3.1
+pandas>=2
+pdfplumber>=0.11   # reads the NWMP-2024 PDFs
 pytest>=8
