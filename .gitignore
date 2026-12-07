@@ -3,6 +3,8 @@
 secrets.h
 # data is never committed
 data/
+# codespce file 
+Aqua-AEGIS-.code-workspace
 # python
 __pycache__/
 *.pyc
