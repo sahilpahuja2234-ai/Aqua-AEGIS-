@@ -69,3 +69,54 @@ def device_keys():
     if not key:
         raise RuntimeError("NODE01_KEY is not set or empty (see .env.example)")
     return {DEVICE_ID: key}
+
+# ================= monitor worker (workers/monitor.py): report 7.3, 9.6 =================
+# Dictionaries below are keyed by sensor_reading column name.
+
+# column: flag tag (same tags ingestion uses, e.g. FAULT_PH), built from the one mapping above
+MONITOR_PARAMETERS = {PAYLOAD_TO_COLUMN[field]: tag for field, (_, _, tag) in RANGES.items()}
+# column: device_calibration.parameter
+CALIBRATION_NAMES = {"temp_c": "temp", "ph": "ph", "ec_us_cm_25c": "ec",
+                     "turbidity_ntu": "turbidity"}
+
+MONITOR_PERIOD_S = 60
+OFFLINE_AFTER_MIN = 5                 # report 6.5
+STUCK_COUNT = 30                      # report 7.3: identical value, consecutive readings
+
+# TODO(bench data): largest believable change between two consecutive readings (one minute).
+# None means the rate check is OFF for that parameter. The worker says so at start-up.
+RATE_LIMITS = {"temp_c": None, "ph": None, "ec_us_cm_25c": None, "turbidity_ntu": None}
+
+# ---- robust z-score (report 9.6) ----
+Z_WINDOW_MIN = 60                     # report: previous 60 minutes
+Z_EXCLUDE_MIN = 5                     # report: excluding the latest 5
+Z_THRESHOLD = 4.0                     # report: |z| > 4
+Z_CONSECUTIVE = 3                     # report: three consecutive readings
+# TODO(bench data): smallest standard deviation worth believing (noise or resolution of each
+# channel in still water). Stops a very quiet baseline from making tiny changes look huge.
+Z_SCALE_FLOOR = {"temp_c": None, "ph": None, "ec_us_cm_25c": None, "turbidity_ntu": None}
+# Readings with these flags (for that parameter) are left out of the z-score. RATE_, STUCK_ and
+# CAL_EXPIRED readings stay in: they are real changes, or still valid for detecting change.
+Z_EXCLUDE_FLAGS = ("FAULT", "NO_CAL", "RANGE")
+
+EVENT_MERGE_MIN = 10                  # report 9.6
+
+# ---- design choices of ours, not from the report ----
+Z_MIN_BASELINE = 30                   # fewer baseline readings than this: no z-score
+MAX_GAP_S = 150                       # a longer gap breaks "consecutive" (one missed reading is ok)
+MONITOR_LOOKBACK_MIN = 60             # re-check readings that ARRIVED in this period
+
+# ---- BIS IS 10500:2012 (acceptable, permissible). A status, not an anomaly. ----
+# TODO: the report states these from general knowledge; confirm against the standard itself.
+BIS_PH = (6.5, 8.5)
+BIS_TDS_MG_L = (500.0, 2000.0)
+BIS_TURBIDITY_NTU = (1.0, 5.0)        # report: the node cannot reliably judge limits this low
+TDS_FACTOR = 0.5                      # report 6.3: TDS = f x EC25, an estimate
+
+# ---- optional Isolation Forest layer (report 9.6, layer 3). OFF by default. ----
+ISOFOREST_ENABLED = False
+ISOFOREST_BASELINE_START = None       # TODO: timezone-aware datetime, start of the clean 48 h
+ISOFOREST_BASELINE_HOURS = 48
+ISOFOREST_CONTAMINATION = None        # TODO: tune on clean data NOT used for fitting
+ISOFOREST_BIN_MIN = 5
+ISOFOREST_MIN_PER_BIN = 3             # our choice
