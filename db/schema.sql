@@ -28,15 +28,24 @@ CREATE TABLE sample (
     ec_us_cm       DOUBLE PRECISION,   -- TODO: confirm unit and 25 C reference (open item 8)
     do_mg_l        DOUBLE PRECISION,
     bod_mg_l       DOUBLE PRECISION,
-    nitrate_mg_l   DOUBLE PRECISION,   -- TODO: confirm NO3 vs NO3-N from source metadata
-    fecal_coliform DOUBLE PRECISION,   -- TODO: confirm unit from source metadata
+    nitrate_mg_l   DOUBLE PRECISION,   -- as N (nitrate-nitrogen), as the source columns say
+    fecal_coliform DOUBLE PRECISION,   -- TODO: confirm MPN per 100 mL for CPCB events
     tds_mg_l       DOUBLE PRECISION,
     turbidity_ntu  DOUBLE PRECISION,
     source         TEXT NOT NULL,
     CHECK (sample_date IS NULL OR year = EXTRACT(YEAR FROM sample_date)),
     -- NULL dates count as equal, so reloading annual rows cannot duplicate them.
-    -- TODO: verify against the NWDP file that (station, date) is really unique.
+    -- etl.load stops and lists the rows if a file breaks (station, date) uniqueness.
     UNIQUE NULLS NOT DISTINCT (station_id, sample_date, year, stat, source)
+);
+
+-- "Derived": rainfall totals before the sample date, from gridded rainfall.
+-- TODO: confirm unit (assumed mm), gridded product, and whether the sample day is included.
+CREATE TABLE sample_context (
+    sample_id BIGINT PRIMARY KEY REFERENCES sample(sample_id) ON DELETE CASCADE,
+    rain_7d   DOUBLE PRECISION CHECK (rain_7d >= 0),
+    rain_30d  DOUBLE PRECISION CHECK (rain_30d >= 0),
+    rain_90d  DOUBLE PRECISION CHECK (rain_90d >= 0)
 );
 
 -- ===== Derived =====
