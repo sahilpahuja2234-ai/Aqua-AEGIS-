@@ -59,9 +59,27 @@ CREATE TABLE wqi_result (
     PRIMARY KEY (sample_id, method_version)  -- old results survive a method change
 );
 
--- STUB, owner Member 3 (GIS): send column names, types and units.
+-- Owner: Member 3 (GIS)
 CREATE TABLE station_context (
-    station_id TEXT PRIMARY KEY REFERENCES station(station_id) ON DELETE CASCADE
+    station_id      TEXT PRIMARY KEY REFERENCES station(station_id) ON DELETE CASCADE,
+    utm_epsg        INTEGER NOT NULL CHECK (utm_epsg IN (32643, 32644)),
+    district        TEXT,
+    nearest_gpi_km  DOUBLE PRECISION CHECK (nearest_gpi_km >= 0),
+    lu_urban_500m   DOUBLE PRECISION CHECK (lu_urban_500m BETWEEN 0 AND 1),
+    lu_crop_500m    DOUBLE PRECISION CHECK (lu_crop_500m BETWEEN 0 AND 1),
+    lu_forest_500m  DOUBLE PRECISION CHECK (lu_forest_500m BETWEEN 0 AND 1),
+    lu_water_500m   DOUBLE PRECISION CHECK (lu_water_500m BETWEEN 0 AND 1),
+    lu_other_500m   DOUBLE PRECISION CHECK (lu_other_500m BETWEEN 0 AND 1),
+    lu_urban_1000m  DOUBLE PRECISION CHECK (lu_urban_1000m BETWEEN 0 AND 1),
+    lu_crop_1000m   DOUBLE PRECISION CHECK (lu_crop_1000m BETWEEN 0 AND 1),
+    lu_forest_1000m DOUBLE PRECISION CHECK (lu_forest_1000m BETWEEN 0 AND 1),
+    lu_water_1000m  DOUBLE PRECISION CHECK (lu_water_1000m BETWEEN 0 AND 1),
+    lu_other_1000m  DOUBLE PRECISION CHECK (lu_other_1000m BETWEEN 0 AND 1),
+    lu_urban_3000m  DOUBLE PRECISION CHECK (lu_urban_3000m BETWEEN 0 AND 1),
+    lu_crop_3000m   DOUBLE PRECISION CHECK (lu_crop_3000m BETWEEN 0 AND 1),
+    lu_forest_3000m DOUBLE PRECISION CHECK (lu_forest_3000m BETWEEN 0 AND 1),
+    lu_water_3000m  DOUBLE PRECISION CHECK (lu_water_3000m BETWEEN 0 AND 1),
+    lu_other_3000m  DOUBLE PRECISION CHECK (lu_other_3000m BETWEEN 0 AND 1)
 );
 
 -- ===== Models (written by Member 2, ML) =====
@@ -160,9 +178,27 @@ CREATE TABLE live_prediction (         -- "Predicted"
     shap_json  JSONB
 );
 
--- STUB, owner Member 3 (GIS): same feature columns as station_context.
+-- Owner: Member 3 (GIS): same feature columns as station_context.
 CREATE TABLE device_spatial_features (
-    device_id TEXT PRIMARY KEY REFERENCES device(device_id) ON DELETE CASCADE
+    device_id       TEXT PRIMARY KEY REFERENCES device(device_id) ON DELETE CASCADE,
+    utm_epsg        INTEGER NOT NULL CHECK (utm_epsg IN (32643, 32644)),
+    district        TEXT,
+    nearest_gpi_km  DOUBLE PRECISION CHECK (nearest_gpi_km >= 0),
+    lu_urban_500m   DOUBLE PRECISION CHECK (lu_urban_500m BETWEEN 0 AND 1),
+    lu_crop_500m    DOUBLE PRECISION CHECK (lu_crop_500m BETWEEN 0 AND 1),
+    lu_forest_500m  DOUBLE PRECISION CHECK (lu_forest_500m BETWEEN 0 AND 1),
+    lu_water_500m   DOUBLE PRECISION CHECK (lu_water_500m BETWEEN 0 AND 1),
+    lu_other_500m   DOUBLE PRECISION CHECK (lu_other_500m BETWEEN 0 AND 1),
+    lu_urban_1000m  DOUBLE PRECISION CHECK (lu_urban_1000m BETWEEN 0 AND 1),
+    lu_crop_1000m   DOUBLE PRECISION CHECK (lu_crop_1000m BETWEEN 0 AND 1),
+    lu_forest_1000m DOUBLE PRECISION CHECK (lu_forest_1000m BETWEEN 0 AND 1),
+    lu_water_1000m  DOUBLE PRECISION CHECK (lu_water_1000m BETWEEN 0 AND 1),
+    lu_other_1000m  DOUBLE PRECISION CHECK (lu_other_1000m BETWEEN 0 AND 1),
+    lu_urban_3000m  DOUBLE PRECISION CHECK (lu_urban_3000m BETWEEN 0 AND 1),
+    lu_crop_3000m   DOUBLE PRECISION CHECK (lu_crop_3000m BETWEEN 0 AND 1),
+    lu_forest_3000m DOUBLE PRECISION CHECK (lu_forest_3000m BETWEEN 0 AND 1),
+    lu_water_3000m  DOUBLE PRECISION CHECK (lu_water_3000m BETWEEN 0 AND 1),
+    lu_other_3000m  DOUBLE PRECISION CHECK (lu_other_3000m BETWEEN 0 AND 1)
 );
 
 -- Ingestion needs the device to exist. Name, location etc. stay empty until known.

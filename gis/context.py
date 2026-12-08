@@ -174,3 +174,46 @@ def compute_rainfall_windows(
         )
         out[col] = round(float(total), 4)
     return out
+
+
+_FEATURE_COLS = (
+    "utm_epsg",
+    "district",
+    "nearest_gpi_km",
+    *(f"lu_{grp}_{r}m" for r in BUFFER_RADII_M for grp in LANDCOVER_GROUPS),
+)
+
+
+def _row_to_params(row: SpatialContextRow) -> tuple[object, ...]:
+    shares = row.buffer_shares or {}
+    lu_vals = [shares.get(f"lu_{grp}_{r}m") for r in BUFFER_RADII_M for grp in LANDCOVER_GROUPS]
+    return (row.entity_id, row.utm_epsg, row.district, row.nearest_gpi_km, *lu_vals)
+
+
+def upsert_spatial_context(conn: object, table: str, id_col: str, rows: Sequence[SpatialContextRow]) -> int:
+    """Upsert SpatialContextRow records into station_context or device_spatial_features."""
+    if table not in {"station_context", "device_spatial_features"}:
+        raise ValueError(f"Unsupported target table: {table}")
+    cols = (id_col, *_FEATURE_COLS)
+    placeholders = ", ".join(["%s"] * len(cols))
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in _FEATURE_COLS)
+    sql = (
+        f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders}) "
+        f"ON CONFLICT ({id_col}) DO UPDATE SET {updates}"
+    )
+    count = 0
+    for row in rows:
+        conn.execute(sql, _row_to_params(row))  # type: ignore[attr-defined]
+        count += 1
+    return count
+
+
+def fill_station_context(conn: object, rows: Sequence[SpatialContextRow]) -> int:
+    """Fill station_context table."""
+    return upsert_spatial_context(conn, "station_context", "station_id", rows)
+
+
+def fill_device_spatial_features(conn: object, rows: Sequence[SpatialContextRow]) -> int:
+    """Fill device_spatial_features table."""
+    return upsert_spatial_context(conn, "device_spatial_features", "device_id", rows)
+
