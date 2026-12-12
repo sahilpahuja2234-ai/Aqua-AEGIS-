@@ -13,4 +13,6 @@ __pycache__/
 .doc/
 .datasheet/
 datasheet/
-
+# fitted models and OS files
+*.joblib
+.DS_Store

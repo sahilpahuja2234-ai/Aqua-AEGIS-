@@ -6,7 +6,11 @@ pytest>=8
 fastapi          # ingest/ and its tests
 uvicorn
 httpx            # sim/ and the test client
-scikit-learn     # only for the optional Isolation Forest layer in workers/
+scikit-learn>=1.2  # ml/experiments.py (HistGradientBoosting class_weight needs 1.2+); also workers/ Isolation Forest
+scipy            # ml/experiments.py (station grouping, Wilcoxon test)
+joblib           # ml/experiments.py saves fitted models
+python-dotenv    # ml/experiments.py reads DATABASE_URL from .env
 
-# Member 2 (ML), WQI step: aqua/wqi.py, ml/wqi_pipeline.py and tests/test_wqi*.py need only the
-# packages above. Add scikit-learn, shap and joblib here when the E0-E4 model code is committed.
+# Member 2 (ML): aqua/wqi.py, ml/wqi_pipeline.py and tests/test_wqi*.py need only psycopg and pandas.
+# ml/experiments.py (E0-E4) also needs the scikit-learn, scipy, joblib and python-dotenv lines above.
+# TODO: add shap here when the SHAP code is committed.
