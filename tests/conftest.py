@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
 from ingest.app import app
+from dotenv import load_dotenv
 
+load_dotenv(override=True)
 ROOT = Path(__file__).parents[1]
 KEY = "test-key-not-a-secret"
 

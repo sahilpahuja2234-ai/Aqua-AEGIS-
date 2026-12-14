@@ -1,16 +1,25 @@
-# Data/DB part (etl/, loader tests). Other members add theirs.
-psycopg[binary]>=3.1
-pandas>=2          # also used by aqua/wqi.py and ml/wqi_pipeline.py (Member 2)
-pdfplumber>=0.11   # reads the NWMP-2024 PDFs
-pytest>=8
-fastapi          # ingest/ and its tests
-uvicorn
-httpx            # sim/ and the test client
-scikit-learn>=1.2  # ml/experiments.py (HistGradientBoosting class_weight needs 1.2+); also workers/ Isolation Forest
-scipy            # ml/experiments.py (station grouping, Wilcoxon test)
-joblib           # ml/experiments.py saves fitted models
-python-dotenv    # ml/experiments.py reads DATABASE_URL from .env
+# Python 3.11. Direct imports of the current scripts, pinned to the versions the tests were run with.
+# To upgrade one: change it here, run `python -m pytest`, and retrain if it was scikit-learn.
 
-# Member 2 (ML): aqua/wqi.py, ml/wqi_pipeline.py and tests/test_wqi*.py need only psycopg and pandas.
-# ml/experiments.py (E0-E4) also needs the scikit-learn, scipy, joblib and python-dotenv lines above.
-# TODO: add shap here when the SHAP code is committed.
+# database and data
+psycopg[binary]==3.3.10
+pandas==3.1.2
+numpy==2.4.6
+pdfplumber==0.11.11       # etl/: reads the NWMP-2024 PDFs
+python-dotenv==1.2.4      # ml/ and workers/ read .env
+
+# ingestion API and simulator
+fastapi==0.168.0
+pydantic==2.14.4          # ingest/app.py
+uvicorn==0.56.0           # runs ingest.app
+httpx==0.29.0             # sim/ and the FastAPI test client
+
+# ML
+scikit-learn==1.9.1       # a saved model only loads with the version that trained it
+scipy==1.17.1             # ml/experiments.py
+joblib==1.6.0             # saves and loads models
+
+# tests
+pytest==9.2.0
+
+# TODO: add shap, geopandas and streamlit when a committed script imports them.
