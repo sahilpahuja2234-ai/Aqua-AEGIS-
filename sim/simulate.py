@@ -29,7 +29,8 @@ import httpx
 import psycopg
 
 from aqua import config
-
+from dotenv import load_dotenv
+load_dotenv()
 FW = config.SIM_FW_PREFIX + "-0.1"
 START = {"ph": 7.4, "ec": 420.0, "ntu": 3.0}         # Appendix B starting values
 NOISE = {"ph": 0.01, "ec": 1.5, "ntu": 0.2}          # Appendix B step sizes per minute

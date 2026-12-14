@@ -22,7 +22,8 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator
 from typing import Annotated
 
 from aqua import config
-
+from dotenv import load_dotenv
+load_dotenv()
 def fits_real(value: float) -> float:
     """The columns are 4-byte REAL. A value outside that range would make the insert fail (500),
     and the node would keep retrying it, so it is refused with 422 instead."""

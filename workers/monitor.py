@@ -25,7 +25,8 @@ from psycopg.types.json import Jsonb
 
 from aqua import config
 from workers import anomaly, isoforest
-
+from dotenv import load_dotenv
+load_dotenv()
 HISTORY = timedelta(minutes=90)       # enough for the 60 min baseline and a 30-reading run
 MERGE = timedelta(minutes=config.EVENT_MERGE_MIN)
 COLUMNS = list(config.MONITOR_PARAMETERS)
