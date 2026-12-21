@@ -1,0 +1,7 @@
+device_id,sensor,role,step,reference_value,reference_unit,reference_source,raw_value,raw_unit,sample_temp_c,taken_at,operator,witness,notes
+node-01,ph,drift_pre,buffer 6.86,,pH,buffer label value at sample temp,,V,,,,,
+node-01,ph,drift_post,buffer 6.86,,pH,buffer label value at sample temp,,V,,,,,
+node-01,ec,drift_pre,1413 standard,,uS/cm,standard bottle label,,V,,,,,
+node-01,ec,drift_post,1413 standard,,uS/cm,standard bottle label,,V,,,,,
+node-01,turbidity,drift_pre,clear water,,,,,V,,,,,
+node-01,turbidity,drift_post,clear water,,,,,V,,,,,

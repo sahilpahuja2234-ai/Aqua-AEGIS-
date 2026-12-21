@@ -19,6 +19,9 @@ scikit-learn==1.9.1       # a saved model only loads with the version that train
 scipy==1.17.1             # ml/experiments.py
 joblib==1.6.0             # saves and loads models
 
+# calibration plots (aqua/calibration.py)
+matplotlib==3.11.2
+
 # tests
 pytest==9.2.0
 
