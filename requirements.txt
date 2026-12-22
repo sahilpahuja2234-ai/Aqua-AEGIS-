@@ -19,7 +19,12 @@ scikit-learn==1.9.1       # a saved model only loads with the version that train
 scipy==1.17.1             # ml/experiments.py
 joblib==1.6.0             # saves and loads models
 
+# calibration plots (aqua/calibration.py) and dashboard (dashboard/)
+matplotlib==3.11.2
+streamlit==1.68.0         # dashboard/app.py and dashboard/pages/
+altair==6.4.0             # charts on the live pages
+
 # tests
 pytest==9.2.0
 
-# TODO: add shap, geopandas and streamlit when a committed script imports them.
+# TODO: add shap and geopandas when a committed script imports them.
