@@ -37,9 +37,8 @@ the named member.
    ingestion adds `NO_CAL_TURB` to every reading. `workers/inference.py`
    uses only readings with `cardinality(quality_flags) = 0`, so it will
    **never** predict from real node data (simulator rows have `turb_ntu`, so
-   they work). Suggested fix (yours to choose): leave `NO_CAL_TURB` out of
-   that filter when turbidity is not a model feature, or do not flag a null
-   `turb_ntu` at all.
+   they work). **Fix proposed in PR #13** (for Member 2 to review): flags
+   about a parameter the model does not use no longer block a reading.
 5. **Columns the live pages read** are listed in `REQUIRED_COLUMNS`
    (`dashboard/live_common.py`). `python -m dashboard.live_common
    --check-schema` checks a database against them; the tests run it on
@@ -82,7 +81,8 @@ the named member.
     `tests/test_schema.py::test_all_tables_and_node_exist` fail because
     `db/add_device_maintenance.sql` and `db/add_sample_context.sql` are
     referenced but not committed, and the schema test's table list does not
-    include `device_maintenance`.
+    include `device_maintenance`. **Fix proposed in PR #12** (for Member 1
+    to review).
 
 ## For Member 2 (live model)
 
