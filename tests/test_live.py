@@ -60,6 +60,17 @@ def test_guards_flag_what_training_never_saw():
     assert cls is None and proba is None and "range:ec_us_cm" in why
 
 
+def test_only_flags_about_used_features_block_a_reading():
+    feats = ["ph", "ec_us_cm"]                       # model trained without temp and turbidity
+    assert fx.blocking_flags(["NO_CAL_TURB"], feats) == []
+    assert fx.blocking_flags(["FAULT_TEMP", "STUCK_TURB"], feats) == []
+    assert fx.blocking_flags(["NO_CAL_TURB", "RANGE_EC"], feats) == ["RANGE_EC"]
+    assert fx.blocking_flags(["NO_CAL_PH"], feats) == ["NO_CAL_PH"]
+    assert fx.blocking_flags(["CAL_EXPIRED"], feats) == ["CAL_EXPIRED"]   # names no parameter
+    assert fx.blocking_flags(["NO_CAL_TURB"], feats + ["turbidity_ntu"]) == ["NO_CAL_TURB"]
+    assert fx.blocking_flags([], feats) == [] and fx.blocking_flags(None, feats) == []
+
+
 def test_median_needs_enough_complete_readings():
     r = {"ph": 7.0, "ec_us_cm_25c": 400.0}
     assert fx.window_median([r] * 7, ["ph", "ec_us_cm"]) is None
@@ -103,11 +114,13 @@ def test_end_to_end(db, monkeypatch, tmp_path, capsys):
     for w, ec in enumerate([400, 400, 400, 800, 800, 800, 5000]):
         send(w, ec)
     send(7, 400, "{RANGE_EC}")                      # flagged readings never reach the model
+    send(8, 400, "{NO_CAL_TURB}")                   # real node: turb_ntu null, not a feature here
     argv = ["--once", "--lookback-hours", "100000"]  # fixture dates are fixed, so look far back
     assert inference.main(argv) == 0
     assert inference.main(argv) == 0                 # running again adds nothing
     preds = db.execute("SELECT pred_class, ood_flag FROM live_prediction ORDER BY reading_id").fetchall()
-    assert preds == [(ex.ACCEPTABLE, False)] * 3 + [(ex.POOR_OR_WORSE, False)] * 3 + [(None, True)]
+    assert preds == [(ex.ACCEPTABLE, False)] * 3 + [(ex.POOR_OR_WORSE, False)] * 3 + [(None, True)] \
+        + [(ex.ACCEPTABLE, False)]
     events = db.execute("SELECT kind, details->>'direction' FROM sensor_event").fetchall()
     assert events == [("screening_change", "worse")]
 

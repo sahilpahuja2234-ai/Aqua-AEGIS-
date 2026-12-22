@@ -4,7 +4,8 @@ Owner: Member 2 (ML). A SCREENING FLAG only: never a WQI, potability or complian
 Run:  python -m workers.inference                 every minute until Ctrl-C
       python -m workers.inference --once [--run-id N] [--lookback-hours 168]
 
-Per device, per finished 15-minute window: median of unflagged readings -> one live_prediction,
+Per device, per finished 15-minute window: median of readings with no flag about the model's
+features (or CAL_EXPIRED; see aqua.features.blocking_flags) -> one live_prediction,
 stored on the window's last reading. Out-of-range or unusual input: ood_flag = true and
 pred_class NULL, so no screen can show a class the model has no basis for.
 A class that then holds for 3 adjacent windows and differs from the last confirmed one is written
@@ -68,9 +69,10 @@ def predict_device(con, device_id, run_id, bundle, now, lookback):
     until = fx.window_start(now - timedelta(minutes=fx.GRACE_MIN))   # that window is still filling
     columns = ", ".join(fx.LIVE_COLUMN[f] for f in bundle["features"])   # names from our own map
     rows = con.execute(
-        f"SELECT reading_id, ts_device, {columns} FROM sensor_reading WHERE device_id = %s "
-        "AND ts_device >= %s AND ts_device < %s AND cardinality(quality_flags) = 0 "
+        f"SELECT reading_id, ts_device, quality_flags, {columns} FROM sensor_reading "
+        "WHERE device_id = %s AND ts_device >= %s AND ts_device < %s "
         "ORDER BY ts_device", (device_id, since, until)).fetchall()
+    rows = [r for r in rows if not fx.blocking_flags(r["quality_flags"], bundle["features"])]
     done = {fx.window_start(r["ts_device"]) for r in con.execute(
         "SELECT r.ts_device FROM live_prediction p JOIN sensor_reading r USING (reading_id) "
         "WHERE r.device_id = %s AND r.ts_device >= %s", (device_id, since))}
