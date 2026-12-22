@@ -1,0 +1,6 @@
+# Wi-Fi password and API key: never commit
+aqua_node/include/secrets.h
+# PlatformIO build output
+.pio/
+aqua_node/.pio/
+bringup/.pio/
