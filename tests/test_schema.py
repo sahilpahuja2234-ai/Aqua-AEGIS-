@@ -15,6 +15,7 @@ TABLES = {
     "station", "sample", "wqi_result", "station_context", "model_run",
     "station_prediction", "sample_context", "device", "device_calibration", "sensor_reading",
     "sensor_event", "test_event_log", "live_prediction", "device_spatial_features",
+    "device_maintenance",
 }
 
 
@@ -90,3 +91,15 @@ def test_bad_sample_is_refused(db, values):
     with pytest.raises(psycopg.errors.CheckViolation):
         db.execute("INSERT INTO sample (station_id, sample_date, year, stat, source) "
                    f"SELECT 'TEST', v.d::date, v.y, v.s, 'fixture' FROM (VALUES {values}) v(d, y, s)")
+
+
+@pytest.mark.parametrize("table, script", [("sample_context", "add_sample_context.sql"),
+                                           ("device_maintenance", "add_device_maintenance.sql")])
+def test_add_scripts_restore_the_table_on_an_older_database(db, table, script):
+    """An older database without the table gets the same columns as db/schema.sql, twice safely."""
+    expected = columns(db, table)
+    db.execute(f"DROP TABLE {table}")
+    sql = (Path(__file__).parents[1] / "db" / script).read_text(encoding="utf-8")
+    db.execute(sql)
+    db.execute(sql)
+    assert columns(db, table) == expected
