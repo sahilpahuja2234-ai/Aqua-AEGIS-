@@ -9,6 +9,8 @@ from statistics import median
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
+from aqua import config
+
 # `sample` column (training) -> `sensor_reading` column (live). The only place they are paired.
 LIVE_COLUMN = {"temp_c": "temp_c", "ph": "ph", "ec_us_cm": "ec_us_cm_25c",
                "turbidity_ntu": "turbidity_ntu"}
@@ -53,6 +55,19 @@ def window_start(ts: datetime) -> datetime:
     """Start of the fixed, non-overlapping 15-minute window that holds ts."""
     size = WINDOW_MIN * 60
     return datetime.fromtimestamp(int(ts.timestamp()) // size * size, tz=timezone.utc)
+
+
+def blocking_flags(flags, features) -> list:
+    """The quality flags that keep a reading out of the model.
+
+    Every flag counts except one about a parameter the model does not use (its tag from
+    config.MONITOR_PARAMETERS, e.g. NO_CAL_TURB when turbidity is not a feature): the node
+    always sends turb_ntu = null (no NTU calibration, report V-G), so ingestion puts
+    NO_CAL_TURB on every real reading. Flags that name no parameter (CAL_EXPIRED) always count.
+    """
+    used = {LIVE_COLUMN[f] for f in features}
+    unused = [tag for column, tag in config.MONITOR_PARAMETERS.items() if column not in used]
+    return [f for f in flags or () if not any(f.endswith("_" + tag) for tag in unused)]
 
 
 def window_median(readings: list, features: list):
