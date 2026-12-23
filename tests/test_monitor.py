@@ -145,16 +145,29 @@ def test_clean_data_raises_nothing(mdb):
     assert events(mdb) == []
 
 
+from datetime import datetime, timezone
+
 def test_salt_pulse_gives_one_event_however_often_the_worker_runs(mdb):
     rows = series(110, ec_us_cm_25c=salt)
-    for upto in range(95, 111):                       # the worker running once a minute
+    for upto in range(95, 111):  # the worker running once a minute
         insert(mdb, rows[upto - 1:upto] if upto > 95 else rows[:95])
         run(upto - 1)
+
     got = events(mdb)
-    assert [(e[0], e[1], e[2]) for e in got] == [("spike", "ec_us_cm_25c", "mad_zscore")]
+
+    assert [(e[0], e[1], e[2]) for e in got] == [
+        ("spike", "ec_us_cm_25c", "mad_zscore")
+    ]
     assert got[0][3:5] == (at(100), at(105))
     assert got[0][5]["suppressed"] is False
-    assert got[0][5]["detected_reading_ts"] == at(102).isoformat()
+
+    actual = datetime.fromisoformat(
+        got[0][5]["detected_reading_ts"]
+    ).astimezone(timezone.utc)
+
+    expected = at(102).astimezone(timezone.utc)
+
+    assert actual == expected
 
 
 @pytest.mark.parametrize("second_start, count", [(110, 1), (125, 2)])

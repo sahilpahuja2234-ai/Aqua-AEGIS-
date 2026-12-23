@@ -37,14 +37,25 @@ static Paths fresh(const char* tag) {
   return x;
 }
 
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+
 static std::string line(int minute, bool bad = false) {
-  // ts as the firmware sends it: integer epoch seconds (2026-12-07 10:00 UTC
-  // plus `minute` minutes).
-  char b[160];
-  snprintf(b, sizeof b,
-           "{\"device_id\":\"node-01\",\"ts\":%lld,%s\"ph\":7.1}",
-           1796637600LL + 60LL * minute, bad ? "\"bad\":true," : "");
-  return b;
+    // ts as integer epoch seconds (2026-12-07 10:00 UTC + minute).
+    char b[160];
+
+    const int64_t timestamp = 1796637600LL + 60LL * minute;
+
+    snprintf(
+        b,
+        sizeof b,
+        "{\"device_id\":\"node-01\",\"ts\":%" PRId64 ",%s\"ph\":7.1}",
+        timestamp,
+        bad ? "\"bad\":true," : ""
+    );
+
+    return b;
 }
 
 // Fake ingest server: unique on ts (like the real (device_id, ts) key),
