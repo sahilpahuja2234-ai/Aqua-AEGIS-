@@ -77,7 +77,8 @@ def train(cpcb, target="binary", n_splits=ex.N_SPLITS):
     pipe = ex.build_pipeline(feats, [], models[chosen]).fit(df[feats], y)
     ranges, iso = fx.fit_guards(df[feats])
     bundle = {"format": BUNDLE_FORMAT, "pipeline": pipe, "features": feats, "ranges": ranges,
-              "iso": iso, "target": target, "sklearn": sklearn.__version__}
+              "iso": iso, "target": target, "sklearn": sklearn.__version__,
+              "background": df[feats].sample(min(len(df), 500), random_state=ex.SEED)}  # for SHAP
     summary = {"bundle_format": BUNDLE_FORMAT, "target": target, "chosen_model": chosen,
                "beats_majority": bool(winners), "models": results, "labels": labels,
                "n_rows": len(df), "n_rows_dropped_incomplete": len(cpcb) - len(df),

@@ -280,6 +280,9 @@ def resolve_columns(exp: Experiment, df: pd.DataFrame, rows: np.ndarray):
     sub = df.loc[rows]
     num = [c for c in want_num if sub[c].notna().any()]
     cat = [c for c in want_cat if sub[c].notna().any()]
+    if "ec_us_cm" in num and "tds_mg_l" in want_num:      # same signal as EC (report 9.7)
+        want_num.remove("tds_mg_l")
+        num = [c for c in num if c != "tds_mg_l"]
     dropped = [c for c in want_num + want_cat if c not in num + cat]
     if not num + cat:
         raise ValueError(f"{exp.key}: no usable feature (all empty: {dropped})")

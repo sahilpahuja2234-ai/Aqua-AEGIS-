@@ -1,0 +1,740 @@
+diff --git a/ml/README.md b/ml/README.md
+index 1acf7a4..e7326b0 100644
+--- a/ml/README.md
++++ b/ml/README.md
+@@ -1,3 +1,39 @@
+ # ml
+ 
+ Training and evaluation code. Owner: Member 2 (ML).
++
++## SHAP and result export
++
++SHAP describes what the model's output is **associated** with. It never shows a cause.
++Run after `ml.wqi_pipeline write`, `ml.experiments` and (for the node) `ml.train_live`:
++
++```bash
++python -m pytest tests/test_explain.py -v
++python -m ml.explain --log-db                        # E2: station_prediction + plots
++python -m ml.explain --experiment E4 --log-db        # needs rainfall and station_context
++python -m ml.explain --experiment E2_live --log-db   # global SHAP of the node's model
++python -m ml.export_results --live                   # experiment tables and plots
++python -m workers.inference --once                   # fills live_prediction.shap_json
++```
++
++Output goes to `data/ml_results/` (not committed).
++
++### Interface for the dashboard (Member 4)
++
++```sql
++-- newest station-level SHAP run (global importance is in metrics_json->'global')
++SELECT run_id, metrics_json FROM model_run
++WHERE experiment = 'E2' AND metrics_json->>'kind' = 'station_shap'
++  AND metrics_json->>'target' = 'binary'
++ORDER BY run_id DESC LIMIT 1;
++-- one sample
++SELECT pred_class, pred_proba, shap_json FROM station_prediction WHERE sample_id = %s AND run_id = %s;
++-- live: shap_json is NULL when ood_flag is true
++SELECT pred_class, pred_proba, ood_flag, shap_json FROM live_prediction WHERE reading_id = %s;
++```
++
++`shap_json`: `label`, `note`, `explainer`, `space`, `explained_class`, `base_value`, `output_value`,
++`features[]` of `{name, value, shap, imputed}`.
++- Label the bars **Association**, and show `space` as the unit (probability or log-odds).
++- Positive `shap` means towards `explained_class`, which is not always `pred_class`.
++- To find the served live model, filter `metrics_json ? 'bundle_format'`, not only `experiment = 'E2_live'`.
+diff --git a/ml/experiments.py b/ml/experiments.py
+index 0a072cf..e8d0ece 100644
+--- a/ml/experiments.py
++++ b/ml/experiments.py
+@@ -280,6 +280,9 @@ def resolve_columns(exp: Experiment, df: pd.DataFrame, rows: np.ndarray):
+     sub = df.loc[rows]
+     num = [c for c in want_num if sub[c].notna().any()]
+     cat = [c for c in want_cat if sub[c].notna().any()]
++    if "ec_us_cm" in num and "tds_mg_l" in want_num:      # same signal as EC (report 9.7)
++        want_num.remove("tds_mg_l")
++        num = [c for c in num if c != "tds_mg_l"]
+     dropped = [c for c in want_num + want_cat if c not in num + cat]
+     if not num + cat:
+         raise ValueError(f"{exp.key}: no usable feature (all empty: {dropped})")
+diff --git a/ml/explain.py b/ml/explain.py
+new file mode 100644
+index 0000000..2e39178
+--- /dev/null
++++ b/ml/explain.py
+@@ -0,0 +1,299 @@
++"""SHAP for the winning model (report 9.7). SHAP shows ASSOCIATION with the model output, never cause.
++
++Owner: Member 2 (ML). Needs data loaded, `python -m ml.wqi_pipeline write` run, and DATABASE_URL.
++
++  python -m ml.explain                                   # E2, binary: files only
++  python -m ml.explain --log-db                          # + one model_run row + station_prediction
++  python -m ml.explain --experiment E4 --target five_band
++  python -m ml.explain --experiment E2_live --log-db     # global SHAP of the node's model
++
++Every station-level value is OUT OF FOLD: the sample's station was not in the model that predicted
++and explained it. "Winning model" = highest mean macro-F1 over those folds (majority excluded).
++"""
++from __future__ import annotations
++
++import argparse
++import json
++import os
++import sys
++import warnings
++from pathlib import Path
++
++import matplotlib
++matplotlib.use("Agg")                        # write files, never open a window
++import matplotlib.pyplot as plt
++import numpy as np
++import pandas as pd
++import shap
++import sklearn
++from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
++from sklearn.linear_model import LogisticRegression
++
++from aqua.wqi import DEFAULT_METHOD
++from ml import experiments as ex
++
++NOTE = "Association between an input and the model output. Not a cause."
++CHOICES = ("E1", "E2", "E3", "E4", "E2_live")          # station-held-out experiments only
++
++
++class Explainer:
++    """SHAP for a fitted `ex.build_pipeline` pipeline, reported per ORIGINAL column.
++
++    Calling it on raw rows returns (values[row, column, class], base[class]).
++    base + sum(values) = the model output, in the units named by .space.
++    """
++
++    def __init__(self, pipe, background=None):
++        self.prep, model = pipe.named_steps["prep"], pipe.named_steps["model"]
++        self.classes = [str(c) for c in pipe.classes_]
++        self.features = list(self.prep.feature_names_in_)
++        cats = [c for name, _, cols in self.prep.transformers_ if name == "cat" for c in cols]
++        self.owner = []                      # transformed column -> original column
++        for out_name in self.prep.get_feature_names_out():
++            part, col = out_name.split("__", 1)
++            if part == "cat":                # one-hot "basin_Narmada" belongs to "basin"
++                col = max((c for c in cats if col.startswith(c + "_")), key=len)
++            self.owner.append(self.features.index(col))
++
++        if isinstance(model, (RandomForestClassifier, HistGradientBoostingClassifier)):
++            self.name, self._shap = "TreeExplainer", shap.TreeExplainer(model)
++        elif isinstance(model, LogisticRegression):
++            if background is None:
++                raise RuntimeError("logistic regression needs background rows. Retrain: python -m ml.train_live")
++            bg = self.prep.transform(background[self.features])
++            self.name = "LinearExplainer"
++            self._shap = shap.LinearExplainer(model, shap.maskers.Independent(bg, max_samples=len(bg)))
++        else:
++            raise TypeError(f"no SHAP explainer set up for {type(model).__name__}")
++        if isinstance(model, RandomForestClassifier):
++            self.space = "probability"
++        else:
++            self.space = "log-odds" if len(self.classes) == 2 else "raw score (before softmax)"
++
++    def __call__(self, X):
++        values = np.asarray(self._shap.shap_values(self.prep.transform(X[self.features])), dtype=float)
++        base = np.atleast_1d(self._shap.expected_value).astype(float)
++        if values.ndim == 2:                 # binary boosting/logistic: one output, for classes_[1]
++            values, base = np.stack([-values, values], axis=2), np.array([-base[0], base[0]])
++        out = np.zeros((len(X), len(self.features), len(self.classes)))
++        for j, column in enumerate(self.owner):
++            out[:, column, :] += values[:, j, :]
++        return out, base
++
++
++def explained_class(pred: str, classes) -> str:
++    """Binary: always explain Poor-or-worse, so a positive value always means "towards poor".
++    Five bands: explain the predicted band."""
++    return ex.POOR_OR_WORSE if ex.POOR_OR_WORSE in classes else pred
++
++
++def shap_record(explainer: Explainer, values, base, row, pred: str) -> dict:
++    """The shap_json of one prediction. values = [column, class], row = the raw input values."""
++    cls = explained_class(pred, explainer.classes)
++    k = explainer.classes.index(cls)
++    features = [{"name": name, "value": None if pd.isna(row[name]) else row[name],
++                 "shap": values[i, k], "imputed": bool(pd.isna(row[name]))}
++                for i, name in enumerate(explainer.features)]
++    return ex._clean({"label": "Association", "note": NOTE, "explainer": explainer.name,
++                      "space": explainer.space, "explained_class": cls, "base_value": base[k],
++                      "output_value": base[k] + values[:, k].sum(), "features": features})
++
++
++def out_of_fold(df, y, folds, num, cat, model, rows, labels) -> dict:
++    """Fit on the training stations of each fold, predict and explain the held-out ones."""
++    X = df[num + cat]
++    n, f, k_all = len(df), len(num + cat), len(labels)
++    res = {"values": np.zeros((n, f, k_all)), "pred": np.full(n, None, dtype=object),
++           "proba": np.full(n, np.nan), "fold": np.full(n, -1), "records": [None] * n}
++    for fold, (tr, te) in enumerate(folds):
++        tr, te = tr[rows[tr]], te[rows[te]]
++        ex.check_no_overlap(df, tr, te, fold)
++        if len(te) == 0 or len(set(y[tr])) < 2:
++            continue                                    # same skip rule as ex.cross_validate
++        with warnings.catch_warnings():
++            warnings.filterwarnings("ignore", message="Skipping features without any observed values")
++            pipe = ex.build_pipeline(num, cat, model).fit(X.iloc[tr], y[tr])
++            explainer = Explainer(pipe, X.iloc[tr])
++            proba = pipe.predict_proba(X.iloc[te])
++            values, base = explainer(X.iloc[te])
++        cols = [labels.index(c) for c in explainer.classes]
++        res["values"][np.ix_(te, range(f), cols)] = values
++        for j, i in enumerate(te):
++            best = proba[j].argmax()
++            res["pred"][i], res["proba"][i] = explainer.classes[best], proba[j, best]
++            res["fold"][i] = fold
++            res["records"][i] = shap_record(explainer, values[j], base, X.iloc[i], res["pred"][i])
++        res["explainer"], res["space"] = explainer.name, explainer.space
++    return res
++
++
++def global_importance(res, df, features, labels) -> pd.DataFrame:
++    """Mean |SHAP| per column over held-out rows, with the spread between folds."""
++    done = res["fold"] >= 0
++    binary = ex.POOR_OR_WORSE in labels
++    cls = [labels.index(ex.POOR_OR_WORSE)] if binary else list(range(len(labels)))
++    a = np.abs(res["values"][done])
++    per_row, fold = a[:, :, cls].mean(axis=2), res["fold"][done]
++    per_fold = np.array([per_row[fold == k].mean(axis=0) for k in np.unique(fold)])
++    table = pd.DataFrame({
++        "feature": features, "mean_abs_shap": per_row.mean(axis=0),
++        "fold_sd": per_fold.std(axis=0, ddof=1) if len(per_fold) > 1 else np.nan,
++        "share_missing": df.loc[done, features].isna().mean().to_numpy(),
++        "also_used_in_wqi_label": [c in ex.WQI_CHEMISTRY for c in features]})
++    if not binary:
++        for k, lab in enumerate(labels):
++            table[f"mean_abs_shap[{lab}]"] = a[:, :, k].mean(axis=0)
++    return table.sort_values("mean_abs_shap", ascending=False).reset_index(drop=True)
++
++
++def plot_global(table, title, unit, path):
++    t = table.iloc[::-1]
++    names = [f + (" *" if used else "") for f, used in zip(t["feature"], t["also_used_in_wqi_label"])]
++    fig, ax = plt.subplots(figsize=(8, 1.8 + 0.4 * len(t)))
++    ax.barh(names, t["mean_abs_shap"], xerr=t["fold_sd"].fillna(0), color="#4C72B0", capsize=3)
++    ax.set_xlabel(f"mean |SHAP| ({unit}); bar line = sd between folds")
++    ax.set_title(title, fontsize=11)
++    fig.text(0.01, 0.01, f"{NOTE}   * column is also part of the WQI label.", fontsize=8)
++    fig.tight_layout(rect=(0, 0.05, 1, 1))
++    fig.savefig(path, dpi=150)
++    plt.close(fig)
++
++
++def plot_beeswarm(values, X, title, path):
++    """One dot per held-out sample. Colour = input value (grey: missing or a category)."""
++    shown = X.apply(lambda c: c if pd.api.types.is_numeric_dtype(c) else pd.Series(np.nan, index=c.index))
++    with warnings.catch_warnings():
++        warnings.filterwarnings("ignore", message="All-NaN slice")       # a category has no colour
++        shap.summary_plot(values, shown.astype(float), show=False, plot_size=(8, 1.8 + 0.45 * X.shape[1]),
++                          rng=np.random.default_rng(ex.SEED))            # dot jitter
++    plt.title(f"{title}\n{NOTE}", fontsize=10)
++    plt.xlabel("SHAP value (association with the model output)")
++    plt.tight_layout()
++    plt.savefig(path, dpi=150)
++    plt.close("all")
++
++
++def prepare(cpcb, experiment: str, target: str, n_splits: int, model_name=None):
++    """Rows, columns, folds and the winning model, chosen the same way the experiment was scored."""
++    models = ex.make_models()
++    column, order = ex.TARGETS[target]
++    if experiment == "E2_live":              # exactly the features and model train_live would pick
++        from ml import train_live
++        _, s = train_live.train(cpcb, target, n_splits)
++        df = cpcb[cpcb[s["features"]].notna().all(axis=1)].reset_index(drop=True)
++        rows, num, cat = np.ones(len(df), dtype=bool), s["features"], []
++        y = df[column].to_numpy(dtype=object)
++        folds = ex.make_folds(df, y, "group", n_splits)
++        scores = {m: r["macro_f1_mean"] for m, r in s["models"].items()}
++        winner = s["chosen_model"]
++    else:
++        df, spec = cpcb, ex.EXPERIMENTS[experiment]
++        rows = ex.context_complete(df) if spec.context else np.ones(len(df), dtype=bool)
++        y = df[column].to_numpy(dtype=object)
++        folds = ex.make_folds(df, y, "group", n_splits)
++        result = ex.run_experiment(df, y, folds, spec, rows, [l for l in order if l in set(y)], models)
++        num, cat = result["features"]["numeric"], result["features"]["categorical"]
++        scores = {m: r["macro_f1_mean"] for m, r in result["models"].items()}
++        winner = max((m for m in scores if m != "majority" and scores[m] is not None), key=scores.get)
++    labels = [l for l in order if l in set(y[rows])]
++    name = model_name or winner
++    return {"df": df, "y": y, "folds": folds, "num": num, "cat": cat, "rows": rows,
++            "labels": labels, "model_name": name, "model": models[name], "scores": scores}
++
++
++def explain(cpcb, experiment="E2", target="binary", n_splits=ex.N_SPLITS, model_name=None, out=None):
++    """(summary, station_prediction rows). Writes tables and plots if `out` is given."""
++    p = prepare(cpcb, experiment, target, n_splits, model_name)
++    df, features, labels = p["df"], p["num"] + p["cat"], p["labels"]
++    res = out_of_fold(df, p["y"], p["folds"], p["num"], p["cat"], p["model"], p["rows"], labels)
++    done = np.flatnonzero(res["fold"] >= 0)
++    table = global_importance(res, df, features, labels)
++    preds = [(int(df["sample_id"].iat[i]), str(res["pred"][i]), float(res["proba"][i]), res["records"][i])
++             for i in done]
++    summary = ex._clean({
++        "kind": "station_shap", "label": "Association", "note": NOTE, "experiment": experiment,
++        "target": target, "model": p["model_name"], "explainer": res["explainer"], "space": res["space"],
++        "features": features, "labels": labels, "macro_f1_mean": p["scores"][p["model_name"]],
++        "majority_macro_f1_mean": p["scores"]["majority"], "n_rows": len(done), "n_splits": n_splits,
++        "seed": ex.SEED, "shap": shap.__version__, "sklearn": sklearn.__version__,
++        "global": table.to_dict(orient="records")})
++
++    if out is not None:
++        folder = Path(out) / f"{experiment}_{target}_{p['model_name']}"
++        folder.mkdir(parents=True, exist_ok=True)
++        unit = res["space"]
++        title = f"{experiment}, {target}, {p['model_name']}: held-out stations"
++        table.to_csv(folder / "global_importance.csv", index=False)
++        plot_global(table, title, unit, folder / "global_importance.png")
++        long = [{"sample_id": int(df["sample_id"].iat[i]), "station_id": df["station_id"].iat[i],
++                 "fold": int(res["fold"][i]), "pred_class": res["pred"][i], "pred_proba": res["proba"][i],
++                 "explained_class": rec["explained_class"], "space": rec["space"],
++                 "base_value": rec["base_value"], "feature": f["name"], "value": f["value"],
++                 "shap": f["shap"], "imputed": f["imputed"]}
++                for i, rec in ((i, res["records"][i]) for i in done) for f in rec["features"]]
++        pd.DataFrame(long).to_csv(folder / "sample_shap.csv", index=False)
++        for lab in ([ex.POOR_OR_WORSE] if ex.POOR_OR_WORSE in labels else labels):
++            safe = lab.replace(" ", "_")
++            plot_beeswarm(res["values"][done][:, :, labels.index(lab)], df[features].iloc[done],
++                          f"{title}; towards '{lab}' ({unit})", folder / f"beeswarm_{safe}.png")
++        (folder / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
++    return summary, preds
++
++
++def store(con, summary, preds) -> int:
++    """One model_run row + its station_prediction rows, inside the caller's transaction."""
++    run_id = con.execute(
++        "INSERT INTO model_run (experiment, feature_set, split_scheme, metrics_json) "
++        "VALUES (%s, %s, %s, %s::jsonb) RETURNING run_id",
++        (summary["experiment"], ",".join(summary["features"]),
++         f"GroupKFold(k={summary['n_splits']}) by station group; out-of-fold SHAP",
++         json.dumps(summary))).fetchone()[0]
++    with con.cursor() as cur:
++        cur.executemany(
++            "INSERT INTO station_prediction (sample_id, run_id, pred_class, pred_proba, shap_json) "
++            "VALUES (%s, %s, %s, %s, %s::jsonb)",
++            [(sid, run_id, cls, proba, json.dumps(rec)) for sid, cls, proba, rec in preds])
++    return run_id
++
++
++def main(argv=None) -> int:
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--experiment", choices=CHOICES, default="E2")
++    ap.add_argument("--target", choices=list(ex.TARGETS), default="binary")
++    ap.add_argument("--model", choices=["logreg", "rf", "gb"], help="override the winning model")
++    ap.add_argument("--method-version", default=DEFAULT_METHOD.version)
++    ap.add_argument("--n-splits", type=int, default=ex.N_SPLITS)
++    ap.add_argument("--out", default="data/ml_results/shap")
++    ap.add_argument("--log-db", action="store_true", help="write model_run + station_prediction")
++    args = ap.parse_args(argv)
++    from dotenv import find_dotenv, load_dotenv
++    load_dotenv(find_dotenv(usecwd=True))
++    if not os.environ.get("DATABASE_URL"):
++        print("DATABASE_URL is not set", file=sys.stderr)
++        return 1
++    import psycopg
++    with psycopg.connect(os.environ["DATABASE_URL"]) as con:
++        samples, stations, context = ex.load_tables(con, args.method_version)
++        if samples.empty:
++            print("No wqi_result rows. Run: python -m ml.wqi_pipeline write", file=sys.stderr)
++            return 1
++        cpcb = ex.split_sources(ex.assemble(samples, stations, context))[0]
++        summary, preds = explain(cpcb, args.experiment, args.target, args.n_splits, args.model, args.out)
++        summary["method_version"] = args.method_version
++        print(f"{args.experiment} {args.target}: {summary['model']} with {summary['explainer']} "
++              f"({summary['space']}), {len(preds)} held-out rows")
++        print(f"macro-F1 {summary['macro_f1_mean']:.3f} vs majority {summary['majority_macro_f1_mean']:.3f}")
++        if summary["macro_f1_mean"] <= summary["majority_macro_f1_mean"]:
++            print("WARNING: this model is no better than the majority class. Its SHAP values say "
++                  "nothing useful about water.")
++        if args.experiment == "E1":
++            print("WARNING: E1 inputs build the WQI label, so SHAP mostly re-finds the formula.")
++        print(pd.DataFrame(summary["global"]).iloc[:, :5].to_string(index=False))
++        print(NOTE)
++        if args.log_db:
++            print(f"wrote model_run run_id={store(con, summary, preds)} and {len(preds)} station_prediction rows")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/ml/export_results.py b/ml/export_results.py
+new file mode 100644
+index 0000000..1611b81
+--- /dev/null
++++ b/ml/export_results.py
+@@ -0,0 +1,139 @@
++"""Turn saved experiment results into CSV tables and PNG plots for the report.
++
++Owner: Member 2 (ML). Run `python -m ml.experiments` first. No numbers are computed or changed
++here; this only reshapes what that run saved.
++
++  python -m ml.export_results                 # E0-E4 from data/ml_results/experiments.json
++  python -m ml.export_results --live          # + E2-live scores from model_run (needs DATABASE_URL)
++"""
++import argparse
++import json
++import os
++import sys
++from pathlib import Path
++
++import matplotlib
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt
++import numpy as np
++import pandas as pd
++
++
++def tables(results: dict):
++    """(scores, per_class, paired) DataFrames."""
++    scores, per_class, paired = [], [], []
++    for target, t in results["targets"].items():
++        for key, e in t["experiments"].items():
++            for model, r in e["models"].items():
++                scores.append({"target": target, "experiment": key, "split": e["split"], "model": model,
++                               "n_rows": e["n_rows"], "n_stations": e["n_stations"],
++                               "macro_f1_mean": r["macro_f1_mean"], "macro_f1_sd": r["macro_f1_sd"],
++                               "accuracy_mean": r["accuracy_mean"],
++                               "features": " ".join(e["features"]["numeric"] + e["features"]["categorical"])})
++                for lab, v in (r["pooled"] or {}).get("per_class", {}).items():
++                    per_class.append({"target": target, "experiment": key, "model": model, "class": lab, **v})
++        for model, p in t.get("paired_E2_vs_E4", {}).items():
++            paired.append({"target": target, "model": model, "E4_minus_E2_mean": p["mean_diff"],
++                           "sd": p["sd_diff"], "folds_E4_better": p["folds_b_better"],
++                           "folds": len(p["folds"]), "wilcoxon_p": p["wilcoxon_p_two_sided"],
++                           "smallest_possible_p": p["smallest_possible_p"]})
++    return pd.DataFrame(scores), pd.DataFrame(per_class), pd.DataFrame(paired)
++
++
++def plot_scores(scores: pd.DataFrame, target: str, path):
++    s = scores[scores["target"] == target]
++    exps = [f"{k}\n(random split)" if sp == "random" else k
++            for k, sp in s[["experiment", "split"]].drop_duplicates().itertuples(index=False)]
++    keys, models = list(s["experiment"].unique()), list(s["model"].unique())
++    fig, ax = plt.subplots(figsize=(1.6 + 1.4 * len(keys), 4.5))
++    width = 0.8 / len(models)
++    for i, (model, colour, hatch) in enumerate(zip(models, ["#999999", "#4C72B0", "#DD8452", "#55A868"],
++                                                   ["", "//", "..", "xx"])):
++        m = s[s["model"] == model].set_index("experiment").reindex(keys)
++        ax.bar(np.arange(len(keys)) + i * width, m["macro_f1_mean"].astype(float), width, label=model,
++               yerr=m["macro_f1_sd"].astype(float).fillna(0), capsize=2, color=colour, hatch=hatch,
++               edgecolor="white")
++    ax.set_xticks(np.arange(len(keys)) + width * (len(models) - 1) / 2, exps)
++    ax.set_ylim(0, 1)
++    ax.set_ylabel("macro-F1 (mean over folds, bar = sd)")
++    ax.set_title(f"Macro-F1 by experiment, target: {target}")
++    ax.legend(ncol=len(models), fontsize=8)
++    fig.tight_layout()
++    fig.savefig(path, dpi=150)
++    plt.close(fig)
++
++
++def plot_confusion(confusion: dict, title: str, path):
++    labels, m = confusion["labels"], np.array(confusion["matrix"])
++    fig, ax = plt.subplots(figsize=(2.5 + len(labels), 2 + len(labels)))
++    ax.imshow(m, cmap="Blues")
++    for (i, j), v in np.ndenumerate(m):
++        ax.text(j, i, str(v), ha="center", va="center", color="white" if v > m.max() / 2 else "black")
++    ax.set_xticks(range(len(labels)), labels, rotation=30, ha="right")
++    ax.set_yticks(range(len(labels)), labels)
++    ax.set_xlabel("predicted")
++    ax.set_ylabel("true")
++    ax.set_title(title, fontsize=10)
++    fig.tight_layout()
++    fig.savefig(path, dpi=150)
++    plt.close(fig)
++
++
++def export(results: dict, out: Path):
++    out.mkdir(parents=True, exist_ok=True)
++    scores, per_class, paired = tables(results)
++    for name, table in (("scores", scores), ("per_class", per_class), ("paired_E2_vs_E4", paired)):
++        if len(table):
++            table.to_csv(out / f"{name}.csv", index=False)
++    for target, t in results["targets"].items():
++        plot_scores(scores, target, out / f"macro_f1_{target}.png")
++        for key, e in t["experiments"].items():
++            real = {n: r for n, r in e["models"].items() if n != "majority" and r["pooled"]}
++            if real:
++                best = max(real, key=lambda n: real[n]["macro_f1_mean"])
++                plot_confusion(real[best]["pooled"]["confusion"], f"{key} {best}, held-out rows, {target}",
++                               out / f"confusion_{target}_{key}.png")
++
++
++def export_live(con, out: Path) -> int:
++    """Scores of the newest E2-live model (the one the inference worker serves). Returns run_id."""
++    row = con.execute("SELECT run_id, metrics_json FROM model_run WHERE experiment = 'E2_live' "
++                      "AND metrics_json ? 'bundle_format' ORDER BY run_id DESC LIMIT 1").fetchone()
++    if row is None:
++        raise RuntimeError("no E2-live model in model_run. Run: python -m ml.train_live")
++    run_id, m = row
++    out.mkdir(parents=True, exist_ok=True)
++    pd.DataFrame([{"run_id": run_id, "target": m["target"], "model": name, "chosen": name == m["chosen_model"],
++                   "beats_majority_overall_verdict": m["beats_majority"], "n_rows": m["n_rows"],
++                   "n_stations": m["n_stations"], "macro_f1_mean": r["macro_f1_mean"],
++                   "macro_f1_sd": r["macro_f1_sd"], "balanced_accuracy_mean": r["balanced_accuracy_mean"],
++                   "features": " ".join(m["features"])} for name, r in m["models"].items()]
++                 ).to_csv(out / "e2_live_scores.csv", index=False)
++    plot_confusion(m["models"][m["chosen_model"]]["pooled"]["confusion"],
++                   f"E2-live {m['chosen_model']}, held-out rows, run {run_id}", out / "confusion_e2_live.png")
++    return run_id
++
++
++def main(argv=None) -> int:
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--results", default="data/ml_results/experiments.json")
++    ap.add_argument("--out", default="data/ml_results/export")
++    ap.add_argument("--live", action="store_true")
++    args = ap.parse_args(argv)
++    path, out = Path(args.results), Path(args.out)
++    if not path.exists():
++        print(f"{path} not found. Run: python -m ml.experiments", file=sys.stderr)
++        return 1
++    export(json.loads(path.read_text(encoding="utf-8")), out)
++    if args.live:
++        from dotenv import find_dotenv, load_dotenv
++        load_dotenv(find_dotenv(usecwd=True))
++        import psycopg
++        with psycopg.connect(os.environ["DATABASE_URL"]) as con:
++            print(f"E2-live run_id={export_live(con, out)}")
++    print(f"wrote {len(list(out.iterdir()))} files to {out}")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/ml/train_live.py b/ml/train_live.py
+index f2760dc..4ee6cf1 100644
+--- a/ml/train_live.py
++++ b/ml/train_live.py
+@@ -77,7 +77,8 @@ def train(cpcb, target="binary", n_splits=ex.N_SPLITS):
+     pipe = ex.build_pipeline(feats, [], models[chosen]).fit(df[feats], y)
+     ranges, iso = fx.fit_guards(df[feats])
+     bundle = {"format": BUNDLE_FORMAT, "pipeline": pipe, "features": feats, "ranges": ranges,
+-              "iso": iso, "target": target, "sklearn": sklearn.__version__}
++              "iso": iso, "target": target, "sklearn": sklearn.__version__,
++              "background": df[feats].sample(min(len(df), 500), random_state=ex.SEED)}  # for SHAP
+     summary = {"bundle_format": BUNDLE_FORMAT, "target": target, "chosen_model": chosen,
+                "beats_majority": bool(winners), "models": results, "labels": labels,
+                "n_rows": len(df), "n_rows_dropped_incomplete": len(cpcb) - len(df),
+diff --git a/requirements.txt b/requirements.txt
+index 5e6b237..4793873 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -18,8 +18,10 @@ httpx==0.29.0             # sim/ and the FastAPI test client
+ scikit-learn==1.9.1       # a saved model only loads with the version that trained it
+ scipy==1.17.1             # ml/experiments.py
+ joblib==1.6.0             # saves and loads models
++shap==0.51.0              # ml/explain.py, workers/inference.py
++matplotlib==3.11.2        # ml/ plots
+ 
+ # tests
+ pytest==9.2.0
+ 
+-# TODO: add shap, geopandas and streamlit when a committed script imports them.
++# TODO: add geopandas and streamlit when a committed script imports them.
+diff --git a/tests/test_explain.py b/tests/test_explain.py
+new file mode 100644
+index 0000000..02e0e29
+--- /dev/null
++++ b/tests/test_explain.py
+@@ -0,0 +1,137 @@
++"""SHAP and result export. ALL DATA IS SYNTHETIC: it proves the mechanics only.
++
++  python -m pytest tests/test_explain.py -v        (DATABASE_URL adds the end-to-end test)
++"""
++import json
++from datetime import datetime, timedelta, timezone
++
++import numpy as np
++import pytest
++
++from aqua.wqi import DEFAULT_METHOD
++from ml import experiments as ex
++from ml import explain, export_results, train_live
++from test_experiments import fake_tables
++from test_live import T0, fake_rows
++from workers import inference
++
++COLS = ["do_mg_l", "ec_us_cm"]
++
++
++@pytest.fixture(autouse=True)
++def small_forest(monkeypatch):
++    monkeypatch.setattr(ex, "RF_TREES", 15)
++
++
++def frame_with_basin():
++    samples, stations, context = fake_tables()
++    stations["basin"] = [["Narmada", "Tapi", "Mahi"][i % 3] for i in range(len(stations))]
++    return ex.assemble(samples, stations, context)
++
++
++@pytest.mark.parametrize("target", ["y_binary", "y_five_band"])
++@pytest.mark.parametrize("name", ["logreg", "rf", "gb"])
++def test_values_add_up_to_the_model_output(name, target):
++    df = frame_with_basin()
++    pipe = ex.build_pipeline(COLS, ["basin"], ex.make_models()[name]).fit(df[COLS + ["basin"]], df[target])
++    explainer = explain.Explainer(pipe, df)
++    X = df[COLS + ["basin"]].iloc[:25]
++    values, base = explainer(X)
++    assert values.shape == (25, 3, len(pipe.classes_))             # one-hot basin is ONE column again
++    total = base + values.sum(axis=1)
++    if name == "rf":
++        np.testing.assert_allclose(total, pipe.predict_proba(X), atol=1e-6)
++    else:
++        raw = pipe.decision_function(X)
++        np.testing.assert_allclose(total, np.c_[-raw, raw] if raw.ndim == 1 else raw, atol=1e-6)
++
++
++def test_tds_is_dropped_only_when_ec_is_present():
++    df = frame_with_basin()
++    df["tds_mg_l"] = df["ec_us_cm"] * 0.5
++    rows = np.ones(len(df), dtype=bool)
++    both = ex.Experiment("X", "group", ("ph", "ec_us_cm", "tds_mg_l"), False, "test")
++    num, _, dropped = ex.resolve_columns(both, df, rows)
++    assert num == ["ph", "ec_us_cm"] and dropped == []
++    assert "tds_mg_l" in ex.resolve_columns(ex.EXPERIMENTS["E1"], df, rows)[0]   # no EC there: TDS stays
++
++
++def test_station_shap_is_held_out_and_exported(tmp_path):
++    df = frame_with_basin()
++    summary, preds = explain.explain(df, "E4", "binary", model_name="rf", out=tmp_path)
++    assert len(preds) == len(df) and "basin" in summary["features"]
++    for _, cls, proba, rec in preds[:50]:                          # RF: output = P(Poor-or-worse)
++        p_poor = proba if cls == ex.POOR_OR_WORSE else 1 - proba
++        assert rec["explained_class"] == ex.POOR_OR_WORSE
++        assert rec["output_value"] == pytest.approx(p_poor, abs=1e-6)
++    folder = tmp_path / "E4_binary_rf"
++    for name in ("global_importance.csv", "global_importance.png", "sample_shap.csv",
++                 "beeswarm_Poor-or-worse.png", "summary.json"):
++        assert (folder / name).stat().st_size > 0
++
++
++def test_five_bands_explain_the_predicted_band(tmp_path):
++    summary, preds = explain.explain(frame_with_basin(), "E2", "five_band", model_name="logreg", out=tmp_path)
++    assert all(rec["explained_class"] == cls for _, cls, _, rec in preds)
++    assert all(f"mean_abs_shap[{lab}]" in summary["global"][0] for lab in summary["labels"])
++
++
++def test_the_column_that_carries_the_signal_ranks_first():
++    df = fake_rows(True)
++    df["do_mg_l"] = np.nan
++    spec = ex.Experiment("T", "group", ("ph", "ec_us_cm"), False, "test")
++    y = df["y_binary"].to_numpy(dtype=object)
++    res = explain.out_of_fold(df, y, ex.make_folds(df, y, "group", 5), list(spec.sample_cols), [],
++                              ex.make_models()["rf"], np.ones(len(df), dtype=bool),
++                              [ex.ACCEPTABLE, ex.POOR_OR_WORSE])
++    table = explain.global_importance(res, df, ["ph", "ec_us_cm"], [ex.ACCEPTABLE, ex.POOR_OR_WORSE])
++    assert table["feature"].iat[0] == "ec_us_cm"
++
++
++def test_export_experiment_tables(tmp_path):
++    df = frame_with_basin()
++    results, _ = ex.run_all(df, df.iloc[:0], ["binary"], ["E2", "E4"])
++    export_results.export(json.loads(json.dumps(ex._clean(results))), tmp_path)
++    for name in ("scores.csv", "per_class.csv", "paired_E2_vs_E4.csv", "macro_f1_binary.png",
++                 "confusion_binary_E2.png"):
++        assert (tmp_path / name).stat().st_size > 0
++
++
++def test_end_to_end_database(db, monkeypatch, tmp_path):
++    data = fake_rows(True)
++    data["do_mg_l"] = np.random.default_rng(1).normal(6, 1, len(data))
++    for sid in data["station_id"].unique():
++        db.execute("INSERT INTO station (station_id, name) VALUES (%s, %s)", (sid, sid))
++    for i, r in enumerate(data.itertuples()):
++        sample_id = db.execute(
++            "INSERT INTO sample (station_id, sample_date, year, stat, ph, ec_us_cm, do_mg_l, source) VALUES "
++            "(%s, %s, 2020, 'inst', %s, %s, %s, 'cpcb_event') RETURNING sample_id",
++            (r.station_id, datetime(2020, 1, 1) + timedelta(days=i % 30), r.ph, r.ec_us_cm,
++             r.do_mg_l)).fetchone()[0]
++        db.execute("INSERT INTO wqi_result VALUES (%s, %s, %s, '{ph}', %s)",
++                   (sample_id, r.wqi, r.band, DEFAULT_METHOD.version))
++    monkeypatch.chdir(tmp_path)
++
++    assert explain.main(["--log-db"]) == 0
++    n, classes = db.execute("SELECT count(*), count(DISTINCT pred_class) FROM station_prediction "
++                            "WHERE shap_json->>'label' = 'Association'").fetchone()
++    assert n == len(data) and classes == 2
++
++    assert train_live.main([]) == 0
++    for window, ec in enumerate([400, 800, 5000]):
++        for minute in range(15):
++            db.execute("INSERT INTO sensor_reading (device_id, ts_device, ph, ec_us_cm_25c, fw_version) "
++                       "VALUES ('node-01', %s, 7.5, %s, 'sim-0.1')",
++                       (T0 + timedelta(minutes=15 * window + minute), ec))
++    assert inference.main(["--once", "--lookback-hours", "100000"]) == 0
++    rows = db.execute("SELECT ood_flag, shap_json FROM live_prediction ORDER BY reading_id").fetchall()
++    assert [ood for ood, _ in rows] == [False, False, True]
++    assert rows[2][1] is None                                      # no class, so nothing to explain
++    assert {f["name"] for f in rows[0][1]["features"]} == {"ph", "ec_us_cm"}
++
++    results = tmp_path / "live"
++    assert explain.main(["--experiment", "E2_live", "--log-db"]) == 0
++    run_id = export_results.export_live(db, results)
++    assert (results / "e2_live_scores.csv").exists() and run_id > 0
++    # a SHAP-only run must never be picked up as the served model
++    assert inference.main(["--once", "--lookback-hours", "100000"]) == 0
+diff --git a/workers/inference.py b/workers/inference.py
+index 91252a7..5667d16 100644
+--- a/workers/inference.py
++++ b/workers/inference.py
+@@ -10,7 +10,8 @@ pred_class NULL, so no screen can show a class the model has no basis for.
+ A class that then holds for 3 adjacent windows and differs from the last confirmed one is written
+ to sensor_event (kind 'screening_change'; details: from, to, direction, suppressed, run_id).
+ pred_proba comes from class-weighted models: it is a score, not a calibrated probability.
+-TODO: shap_json is left NULL until the SHAP step is written.
++shap_json holds the SHAP values of that window's prediction: ASSOCIATION with the model output,
++never cause. It is NULL when ood_flag is set, because there is no class to explain.
+ """
+ import argparse
+ import sys
+@@ -27,6 +28,7 @@ from psycopg.types.json import Jsonb
+ from aqua import config
+ from aqua import features as fx
+ from ml.experiments import ACCEPTABLE, BAND_ORDER, POOR_OR_WORSE
++from ml.explain import Explainer, shap_record
+ from ml.train_live import BUNDLE_FORMAT, EXPERIMENT
+ from workers.monitor import maintenance_check
+ 
+@@ -48,6 +50,7 @@ def load_model(con, run_id=None, allow_no_skill=False):
+     bundle = joblib.load(row["model_path"])
+     if bundle["format"] != BUNDLE_FORMAT or bundle["sklearn"] != sklearn.__version__:
+         raise RuntimeError("model file was made with another code or scikit-learn version: retrain")
++    bundle["explainer"] = Explainer(bundle["pipeline"], bundle.get("background"))   # fails early
+     return row["run_id"], bundle
+ 
+ 
+@@ -62,6 +65,13 @@ def predict_window(values, bundle):
+     return str(pipe.classes_[best]), float(proba[best]), why
+ 
+ 
++def explain_window(values, pred_class, bundle):
++    """shap_json for one predicted window."""
++    row = pd.DataFrame([values])[bundle["features"]]
++    contributions, base = bundle["explainer"](row)
++    return shap_record(bundle["explainer"], contributions[0], base, row.iloc[0], pred_class)
++
++
+ def predict_device(con, device_id, run_id, bundle, now, lookback):
+     """Write predictions for finished windows that have none yet. Returns how many."""
+     since = fx.window_start(now - lookback)
+@@ -83,10 +93,11 @@ def predict_device(con, device_id, run_id, bundle, now, lookback):
+         if values is None:
+             continue
+         cls, proba, why = predict_window(values, bundle)
++        shap_json = None if cls is None else Jsonb(explain_window(values, cls, bundle))
+         written += con.execute(
+-            "INSERT INTO live_prediction (reading_id, run_id, pred_class, pred_proba, ood_flag) "
+-            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (reading_id) DO NOTHING",
+-            (readings[-1]["reading_id"], run_id, cls, proba, bool(why))).rowcount
++            "INSERT INTO live_prediction (reading_id, run_id, pred_class, pred_proba, ood_flag, shap_json) "
++            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (reading_id) DO NOTHING",
++            (readings[-1]["reading_id"], run_id, cls, proba, bool(why), shap_json)).rowcount
+     return written
+ 
+ 

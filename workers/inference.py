@@ -11,7 +11,8 @@ pred_class NULL, so no screen can show a class the model has no basis for.
 A class that then holds for 3 adjacent windows and differs from the last confirmed one is written
 to sensor_event (kind 'screening_change'; details: from, to, direction, suppressed, run_id).
 pred_proba comes from class-weighted models: it is a score, not a calibrated probability.
-TODO: shap_json is left NULL until the SHAP step is written.
+shap_json holds the SHAP values of that window's prediction: ASSOCIATION with the model output,
+never cause. It is NULL when ood_flag is set, because there is no class to explain.
 """
 import argparse
 import sys
@@ -28,6 +29,7 @@ from psycopg.types.json import Jsonb
 from aqua import config
 from aqua import features as fx
 from ml.experiments import ACCEPTABLE, BAND_ORDER, POOR_OR_WORSE
+from ml.explain import Explainer, shap_record
 from ml.train_live import BUNDLE_FORMAT, EXPERIMENT
 from workers.monitor import maintenance_check
 
@@ -49,6 +51,7 @@ def load_model(con, run_id=None, allow_no_skill=False):
     bundle = joblib.load(row["model_path"])
     if bundle["format"] != BUNDLE_FORMAT or bundle["sklearn"] != sklearn.__version__:
         raise RuntimeError("model file was made with another code or scikit-learn version: retrain")
+    bundle["explainer"] = Explainer(bundle["pipeline"], bundle.get("background"))   # fails early
     return row["run_id"], bundle
 
 
@@ -61,6 +64,13 @@ def predict_window(values, bundle):
     proba = pipe.predict_proba(pd.DataFrame([values])[bundle["features"]])[0]
     best = proba.argmax()
     return str(pipe.classes_[best]), float(proba[best]), why
+
+
+def explain_window(values, pred_class, bundle):
+    """shap_json for one predicted window."""
+    row = pd.DataFrame([values])[bundle["features"]]
+    contributions, base = bundle["explainer"](row)
+    return shap_record(bundle["explainer"], contributions[0], base, row.iloc[0], pred_class)
 
 
 def predict_device(con, device_id, run_id, bundle, now, lookback):
@@ -85,10 +95,11 @@ def predict_device(con, device_id, run_id, bundle, now, lookback):
         if values is None:
             continue
         cls, proba, why = predict_window(values, bundle)
+        shap_json = None if cls is None else Jsonb(explain_window(values, cls, bundle))
         written += con.execute(
-            "INSERT INTO live_prediction (reading_id, run_id, pred_class, pred_proba, ood_flag) "
-            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (reading_id) DO NOTHING",
-            (readings[-1]["reading_id"], run_id, cls, proba, bool(why))).rowcount
+            "INSERT INTO live_prediction (reading_id, run_id, pred_class, pred_proba, ood_flag, shap_json) "
+            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (reading_id) DO NOTHING",
+            (readings[-1]["reading_id"], run_id, cls, proba, bool(why), shap_json)).rowcount
     return written
 
 
