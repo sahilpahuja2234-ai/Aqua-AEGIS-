@@ -29,8 +29,5 @@ altair==6.4.0             # charts on the live pages
 # tests
 pytest==9.2.0
 
-<<<<<<< HEAD
-# TODO: add geopandas and streamlit when a committed script imports them.
-=======
+# TODO: add geopandas when a committed script imports it.
 # TODO: add shap and geopandas when a committed script imports them.
->>>>>>> main
