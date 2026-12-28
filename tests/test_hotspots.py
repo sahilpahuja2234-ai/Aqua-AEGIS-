@@ -62,25 +62,25 @@ class TestHotspots(unittest.TestCase):
             {
                 "station_id": "S1",
                 "is_poor": True,
-                "lu_urban_1km": 0.6,
-                "lu_crop_1km": 0.2,
-                "dist_gpi_m": 500.0,
+                "lu_urban_1000m": 0.6,
+                "lu_crop_1000m": 0.2,
+                "nearest_gpi_km": 0.5,
             },
             {
                 "station_id": "S2",
                 "is_poor": False,
-                "lu_urban_1km": 0.1,
-                "lu_crop_1km": 0.7,
-                "dist_gpi_m": 5000.0,
+                "lu_urban_1000m": 0.1,
+                "lu_crop_1000m": 0.7,
+                "nearest_gpi_km": 5.0,
             },
         ]
         ctx = summarize_poor_station_context(stations)
         self.assertEqual(ctx["n_total"], 2)
         self.assertEqual(ctx["n_poor"], 1)
         self.assertEqual(ctx["n_non_poor"], 1)
-        self.assertAlmostEqual(ctx["poor_landuse_mean"]["lu_urban_1km"], 0.6)
-        self.assertAlmostEqual(ctx["non_poor_landuse_mean"]["lu_urban_1km"], 0.1)
-        self.assertAlmostEqual(ctx["poor_source_dist_mean_m"]["dist_gpi_m"], 500.0)
+        self.assertAlmostEqual(ctx["poor_landuse_mean"]["lu_urban_1000m"], 0.6)
+        self.assertAlmostEqual(ctx["non_poor_landuse_mean"]["lu_urban_1000m"], 0.1)
+        self.assertAlmostEqual(ctx["poor_source_dist_mean_km"]["nearest_gpi_km"], 0.5)
 
 
 if __name__ == "__main__":

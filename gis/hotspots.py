@@ -187,13 +187,13 @@ def local_getis_ord_gi_star(
 def summarize_poor_station_context(
     stations: Sequence[Mapping[str, Any]],
     landuse_cols: Sequence[str] = (
-        "lu_urban_1km",
-        "lu_crop_1km",
-        "lu_forest_1km",
-        "lu_water_1km",
-        "lu_other_1km",
+        "lu_urban_1000m",
+        "lu_crop_1000m",
+        "lu_forest_1000m",
+        "lu_water_1000m",
+        "lu_other_1000m",
     ),
-    source_cols: Sequence[str] = ("dist_gpi_m", "dist_sewage_m"),
+    source_cols: Sequence[str] = ("nearest_gpi_km",),
 ) -> dict[str, Any]:
     """Summarize land-use shares and source proximity for poor vs non-poor stations.
 
@@ -215,8 +215,8 @@ def summarize_poor_station_context(
         "n_non_poor": len(non_poor_rows),
         "poor_landuse_mean": _group_stats(poor_rows, landuse_cols),
         "non_poor_landuse_mean": _group_stats(non_poor_rows, landuse_cols),
-        "poor_source_dist_mean_m": _group_stats(poor_rows, source_cols),
-        "non_poor_source_dist_mean_m": _group_stats(non_poor_rows, source_cols),
+        "poor_source_dist_mean_km": _group_stats(poor_rows, source_cols),
+        "non_poor_source_dist_mean_km": _group_stats(non_poor_rows, source_cols),
     }
 
 
@@ -231,13 +231,12 @@ def load_station_hotspot_inputs(dsn: str) -> list[dict[str, Any]]:
         st.district,
         st.lat,
         st.lon,
-        sc.lu_urban_1km,
-        sc.lu_crop_1km,
-        sc.lu_forest_1km,
-        sc.lu_water_1km,
-        sc.lu_other_1km,
-        sc.dist_gpi_m,
-        sc.dist_sewage_m,
+        sc.lu_urban_1000m,
+        sc.lu_crop_1000m,
+        sc.lu_forest_1000m,
+        sc.lu_water_1000m,
+        sc.lu_other_1000m,
+        sc.nearest_gpi_km,
         PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY w.wqi) AS wqi
     FROM station st
     JOIN sample s ON s.station_id = st.station_id
@@ -246,8 +245,8 @@ def load_station_hotspot_inputs(dsn: str) -> list[dict[str, Any]]:
     WHERE st.lat IS NOT NULL AND st.lon IS NOT NULL
     GROUP BY
         st.station_id, st.district, st.lat, st.lon,
-        sc.lu_urban_1km, sc.lu_crop_1km, sc.lu_forest_1km,
-        sc.lu_water_1km, sc.lu_other_1km, sc.dist_gpi_m, sc.dist_sewage_m
+        sc.lu_urban_1000m, sc.lu_crop_1000m, sc.lu_forest_1000m,
+        sc.lu_water_1000m, sc.lu_other_1000m, sc.nearest_gpi_km
     """
     with psycopg.connect(dsn, row_factory=dict_row) as con:
         return [dict(r) for r in con.execute(sql).fetchall()]
