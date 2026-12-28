@@ -30,4 +30,3 @@ altair==6.4.0             # charts on the live pages
 pytest==9.2.0
 
 # TODO: add geopandas when a committed script imports it.
-# TODO: add shap and geopandas when a committed script imports them.
