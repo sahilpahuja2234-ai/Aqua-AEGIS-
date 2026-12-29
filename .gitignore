@@ -1,5 +1,6 @@
 # secrets
 .env
+.vscode
 secrets.h
 # data is never committed
 data/
@@ -16,3 +17,4 @@ datasheet/
 # fitted models and OS files
 *.joblib
 .DS_Store
+.env.example
