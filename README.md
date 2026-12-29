@@ -17,7 +17,7 @@ Its live output is a screening flag, never a WQI, potability or compliance resul
 | `workers/monitor.py` | flags and anomaly detection | to be confirmed |
 
 The database schema, the loader, the WQI calculator and the WQI scoring script, with their tests,
-are implemented; other modules are placeholders.
+are implemented; For setup on a new machine, see `docs/setup.md`.
 
 ## Database setup
 
@@ -70,4 +70,17 @@ python -m ml.wqi_pipeline write                                         # fills 
 - Results go to `wqi_result`. Changing a rule changes `method_version`, so old and new results can
   sit side by side. Rows that are not scored are counted in the audit, never dropped silently.
 
+## GIS hotspot report
+
+Needs the data loaded and scored (sections above) and `DATABASE_URL` set.
+
+```bash
+# only needed for databases created from the older schema
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/add_station_context.sql
+python -m gis.report_outputs      # writes 2 CSV files and 2 figures to data/gis_outputs/
+```
+
+- The results are station and district patterns (Association), not causes.
+- Land use, distance to industry and district-boundary joins are not computed yet.
+- A database without the `device_maintenance` table also needs `db/add_device_maintenance.sql`.
 `data/`, `.env` and `secrets.h` are never committed.
