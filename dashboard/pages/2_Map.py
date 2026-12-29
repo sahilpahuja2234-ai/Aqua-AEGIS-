@@ -50,9 +50,10 @@ if not stations_df.empty:
     if color_mode == "Latest WQI band":
         map_df["color"] = map_df["latest_band"].map(lambda b: WQI_BAND_COLORS.get(b, "#888888"))
     else:
+        # class names are the ones ml/ writes; a station with no prediction is grey, not green
         map_df["color"] = map_df["latest_pred_class"].map(
-            lambda c: "#d62728" if str(c).lower() in ("poor", "very poor", "unfit", "1", "high") else "#2ca02c"
-        )
+            {"Poor-or-worse": "#d62728", "Acceptable": "#2ca02c"}
+        ).fillna("#888888")
     st.map(map_df, latitude="lat", longitude="lon", color="color")
     st.dataframe(
         stations_df[
