@@ -29,4 +29,7 @@ altair==6.4.0             # charts on the live pages
 # tests
 pytest==9.2.0
 
-# TODO: add geopandas when a committed script imports it.
+# gis/landcover.py (geopandas is not needed)
+rasterio==1.4.4
+pyproj==3.7.2
+shapely==2.1.2
