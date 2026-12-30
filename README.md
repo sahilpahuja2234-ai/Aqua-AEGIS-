@@ -17,7 +17,7 @@ Its live output is a screening flag, never a WQI, potability or compliance resul
 | `workers/monitor.py` | flags and anomaly detection | to be confirmed |
 
 The database schema, the loader, the WQI calculator and the WQI scoring script, with their tests,
-are implemented; For setup on a new machine, see `docs/setup.md`.
+are implemented. For setup on a new machine, see `docs/setup.md`.
 
 ## Database setup
 
@@ -70,6 +70,39 @@ python -m ml.wqi_pipeline write                                         # fills 
 - Results go to `wqi_result`. Changing a rule changes `method_version`, so old and new results can
   sit side by side. Rows that are not scored are counted in the audit, never dropped silently.
 
+## Land-use features (GIS)
+
+Needs the data loaded and `DATABASE_URL` set (environment or `.env`). Fills `station_context` for
+CPCB stations in Madhya Pradesh from ESA WorldCover 10 m 2021 (v200).
+
+```bash
+# only needed for databases created from the older schema
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/add_station_context.sql
+python -m pytest tests/test_landcover.py -v
+python -m gis.landcover download   # needed tiles only, into data/worldcover/ (large files)
+python -m gis.landcover load       # safe to re-run
+```
+
+- Shares of urban (class 50), crop (40), forest (10), water (80) and other (all remaining valid
+  classes) within 500 m, 1 km and 3 km of each station. No-data pixels are excluded.
+- NWMP-only stations are left out. Stations with missing or out-of-box coordinates are printed as
+  `SKIPPED`.
+- One 2021 snapshot. A circle includes downstream land, so it is not the upstream catchment.
+- `load` leaves `nearest_gpi_km` empty and overwrites any value already there.
+- Attribution: © ESA WorldCover project / Contains modified Copernicus Sentinel data (2021)
+  processed by ESA WorldCover consortium. Licence: CC BY 4.0.
+
+## ML experiments
+
+Needs WQI scores (above). E3 and E4 also need rainfall and the land-use features.
+
+```bash
+python -m ml.experiments --experiments E2 E3 E4 --out data/ml_results_landcover --log-db
+python -m ml.explain --experiment E4 --log-db      # SHAP (Association, not cause)
+```
+
+E4 is compared with E2 on the same rows and station-held-out folds.
+
 ## GIS hotspot report
 
 Needs the data loaded and scored (sections above) and `DATABASE_URL` set.
@@ -81,6 +114,6 @@ python -m gis.report_outputs      # writes 2 CSV files and 2 figures to data/gis
 ```
 
 - The results are station and district patterns (Association), not causes.
-- Land use, distance to industry and district-boundary joins are not computed yet.
+- Distance to industry and district-boundary joins are not computed yet.
 - A database without the `device_maintenance` table also needs `db/add_device_maintenance.sql`.
 `data/`, `.env` and `secrets.h` are never committed.
