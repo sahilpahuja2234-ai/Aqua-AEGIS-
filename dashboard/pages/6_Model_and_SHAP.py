@@ -81,26 +81,34 @@ st.dataframe(
 st.subheader(f"SHAP feature contributions {label_tag(ASSOCIATION)}")
 st.caption("SHAP values show feature association with the model's output, not causal mechanisms.")
 
-shap_rows = []
-for val in preds_df["shap_json"].dropna():
-    d = json.loads(val) if isinstance(val, str) else val
-    if isinstance(d, dict):
-        shap_rows.append(d)
+def feature_shap(record) -> dict[str, float]:
+    """{feature name: SHAP value} from one stored shap_json (written by ml/explain.py).
+    The record also holds text (label, note, explainer), so only `features` is numeric."""
+    if isinstance(record, str):
+        record = json.loads(record)
+    return {f["name"]: float(f["shap"]) for f in (record or {}).get("features", [])
+            if f.get("shap") is not None}
 
-if not shap_rows:
-    st.info("No `shap_json` values stored for this run.")
+
+records = {}
+for sid, val in zip(preds_df["sample_id"], preds_df["shap_json"]):
+    record = json.loads(val) if isinstance(val, str) else val
+    if isinstance(record, dict) and feature_shap(record):
+        records[sid] = record
+
+if not records:
+    st.info("No SHAP values stored for this run. Run `python -m ml.explain --log-db`.")
 else:
-    shap_df = pd.DataFrame(shap_rows)
+    shap_df = pd.DataFrame([feature_shap(r) for r in records.values()])
     mean_abs = shap_df.abs().mean().sort_values(ascending=False)
+    explained = ", ".join(sorted({str(r.get("explained_class")) for r in records.values()}))
     st.markdown(f"**Global mean |SHAP|** (n = {n_stations} station(s), {len(shap_df)} sample(s))")
+    st.caption(f"Class explained: {explained}")
     st.bar_chart(mean_abs)
 
-    sample_ids = preds_df[preds_df["shap_json"].notna()]["sample_id"].tolist()
-    if sample_ids:
-        sel_sid = st.selectbox("Inspect local SHAP for sample_id", sample_ids)
-        sel_row = preds_df[preds_df["sample_id"] == sel_sid].iloc[0]
-        local_d = json.loads(sel_row["shap_json"]) if isinstance(sel_row["shap_json"], str) else sel_row["shap_json"]
-        if isinstance(local_d, dict):
-            local_s = pd.Series(local_d).sort_values()
-            st.markdown(f"**Local SHAP for `sample_id = {sel_sid}`** (Predicted: `{sel_row['pred_class']}`)")
-            st.bar_chart(local_s)
+    sel_sid = st.selectbox("Inspect local SHAP for sample_id", list(records))
+    sel_row = preds_df[preds_df["sample_id"] == sel_sid].iloc[0]
+    local = records[sel_sid]
+    st.markdown(f"**Local SHAP for `sample_id = {sel_sid}`** (Predicted: `{sel_row['pred_class']}`)")
+    st.caption(f"A positive value pushes the model towards `{local.get('explained_class')}`.")
+    st.bar_chart(pd.Series(feature_shap(local)).sort_values())
